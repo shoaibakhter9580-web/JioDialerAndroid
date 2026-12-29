@@ -76,6 +76,7 @@ class SipEngine(
                 Call.State.End, Call.State.Error -> {
                     // Report the router's reason so a dropped call can be diagnosed
                     val code = call.errorInfo.protocolCode
+                    android.util.Log.e("JioDialer", "call end $code $message warning=${call.errorInfo.warnings}")
                     val label = if (state == Call.State.Error || code >= 300) {
                         "Call failed: $code $message"
                     } else {
@@ -107,6 +108,12 @@ class SipEngine(
             if (instanceId.isNotBlank()) created.config.setString("misc", "uuid", instanceId)
             created.addListener(coreListener)
             created.start()
+            // Offer only the codecs a phone line normally uses. AMR exists only in the AMR build.
+            val wanted = setOf("AMR-WB", "AMR", "PCMA", "PCMU")
+            created.audioPayloadTypes.forEach { pt ->
+                pt.enable(pt.mimeType.uppercase() in wanted)
+                android.util.Log.i("JioDialer", "codec ${pt.mimeType}/${pt.clockRate} on=${pt.enabled()}")
+            }
             core = created
         } catch (_: Throwable) {
             core = null
@@ -207,6 +214,8 @@ class SipEngine(
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
             val remote = c.interpretUrl(normalizedNumber) ?: return false
             val params = c.createCallParams(null) ?: return false
+            params.isVideoEnabled = false
+            params.mediaEncryption = MediaEncryption.None
             c.inviteAddressWithParams(remote, params)
             true
         } catch (_: Exception) {
