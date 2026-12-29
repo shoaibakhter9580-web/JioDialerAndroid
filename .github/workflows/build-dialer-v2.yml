@@ -1,0 +1,81 @@
+name: Build Phone Dialer v2
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/build-dialer-v2.yml']
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: mine
+      - name: Get JioCall source (fixed version)
+        uses: actions/checkout@v4
+        with:
+          repository: ap415274-cmyk/JioCall
+          ref: bdb201d771dcfb2fb7160a6dc91d45be3b7453b4
+          path: jc
+      - name: Apply my name, logo and safety changes
+        run: |
+          cat > patch.py <<'PY'
+          import re, shutil, glob, os
+          R = 'jc/app/src/main/'
+          def sub(path, pattern, new):
+              s = open(path).read()
+              s, n = re.subn(pattern, new, s)
+              assert n >= 1, (path, pattern)
+              open(path, 'w').write(s)
+
+          # Name and separate app ID
+          sub(R + 'res/values/strings.xml', r'(<string name="app_name">)[^<]*', r'\g<1>Phone Dialer')
+          sub('jc/app/build.gradle.kts', r'applicationId = "com\.pp\.jiocall"', 'applicationId = "com.shoaib.phonedialer"')
+
+          # Logo
+          shutil.rmtree(R + 'res/mipmap-anydpi')
+          for d in ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']:
+              for f in glob.glob(R + 'res/mipmap-' + d + '/*.webp'):
+                  os.remove(f)
+              for f in glob.glob('mine/app/src/main/res/mipmap-' + d + '/*.png'):
+                  shutil.copy(f, R + 'res/mipmap-' + d)
+          shutil.copy('mine/app/src/main/res/drawable/ic_app_logo.png', R + 'res/drawable/app_logo.png')
+
+          # Remove permissions that are not needed
+          m = R + 'AndroidManifest.xml'
+          for p in ['REQUEST_INSTALL_PACKAGES', 'MANAGE_EXTERNAL_STORAGE', 'CAMERA', 'FOREGROUND_SERVICE_CAMERA']:
+              sub(m, r'\s*<uses-permission\s+android:name="android\.permission\.' + p + r'"[^>]*/>', '')
+          sub(m, r'\|camera"', '"')
+
+          # Turn off the outside updater
+          u = R + 'java/com/pp/jiocall/update/UpdateChecker.kt'
+          s = open(u).read()
+          a = s.index('suspend fun checkLatest(')
+          b = s.index('    /**', a)
+          s = s[:a] + 'suspend fun checkLatest(currentVersion: String): Result<UpdateInfo?> =\n        Result.success(null)\n\n' + s[b:]
+          open(u, 'w').write(s)
+          PY
+          python3 patch.py
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Accept Android licences
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      - name: Keep the same signing key between builds
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: dialer-debug-keystore
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build APK
+        working-directory: jc
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Phone-Dialer-v2
+          path: jc/app/build/outputs/apk/debug/app-debug.apk
