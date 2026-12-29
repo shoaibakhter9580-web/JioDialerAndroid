@@ -92,7 +92,7 @@ object ContactImporter {
                     value = decodeQuotedPrintable(value)
                 }
 
-                val key = header.substringBefore(';').replace(Regex("^ITEM\d+\."), "")
+                val key = header.substringBefore(';').replace(Regex("^ITEM\\d+\\."), "")
                 when (key) {
                     "FN" -> if (value.isNotBlank()) fullName = value
                     "N" -> if (structuredName.isBlank() && value.isNotBlank()) {
