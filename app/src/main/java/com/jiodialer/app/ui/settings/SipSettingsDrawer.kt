@@ -154,6 +154,7 @@ fun SipSettingsDrawer(
                                             transport = "TLS",
                                             username = result.sip.username,
                                             password = result.sip.password,
+                                            uuid = result.sip.uuid,
                                             callMode = callMode,
                                             autoFilled = true
                                         )
@@ -378,6 +379,7 @@ fun SipSettingsDrawer(
                                                     transport = "TLS",
                                                     username = result.sip.username,
                                                     password = result.sip.password,
+                                                    uuid = result.sip.uuid,
                                                     callMode = callMode,
                                                     autoFilled = true
                                                 )
