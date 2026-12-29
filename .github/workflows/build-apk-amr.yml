@@ -1,0 +1,61 @@
+name: Build APK with AMR
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build yasm nasm doxygen python3-pip
+          pip3 install pystache six --break-system-packages
+
+      - name: Build Linphone SDK with AMR-NB and AMR-WB
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.1.12297006" > /dev/null || true
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+          git clone --branch 5.4.130 --depth 1 --recurse-submodules --shallow-submodules \
+            https://gitlab.linphone.org/BC/public/linphone-sdk.git "$RUNNER_TEMP/sdk"
+          cd "$RUNNER_TEMP/sdk"
+          cmake --preset=android-sdk -B build \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DLINPHONESDK_ANDROID_ARCHS="arm64, armv7" \
+            -DENABLE_VIDEO=OFF -DENABLE_DOC=OFF \
+            -DENABLE_NON_FREE_FEATURES=ON \
+            -DENABLE_AMRNB=ON -DENABLE_AMRWB=ON \
+            -DCMAKE_CXX_FLAGS=-Wno-register
+          cmake --build build --parallel 2
+
+      - name: Copy AAR into the app
+        run: |
+          mkdir -p app/libs
+          aar=$(find "$RUNNER_TEMP/sdk/build" -name 'linphone-sdk-android-release.aar' | head -1)
+          test -n "$aar"
+          cp "$aar" app/libs/linphone-sdk-amr.aar
+
+      - name: Build APK
+        run: gradle assembleDebug --stacktrace
+
+      - name: Check that AMR is inside the APK
+        run: unzip -l app/build/outputs/apk/debug/app-debug.apk | grep libmsamr
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Phone-Dialer-AMR-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
