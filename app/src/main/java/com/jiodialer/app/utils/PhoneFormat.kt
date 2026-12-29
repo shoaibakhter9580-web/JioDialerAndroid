@@ -24,7 +24,7 @@ object PhoneFormat {
      */
     fun normalizeIndianNumber(raw: String?): String {
         if (raw.isNullOrBlank()) return ""
-        val cleaned = raw.trim().replace(Regex("[;\s().-]+"), "")
+        val cleaned = raw.trim().replace(Regex("[;\\s().-]+"), "")
 
         // Preserve USSD / MMI codes like *123#
         if (Regex("^[*#][0-9*#]+$").matches(cleaned)) {
@@ -74,7 +74,7 @@ object PhoneFormat {
         if (norm.startsWith("+91") && norm.length == 13) {
             return "+91 ${norm.substring(3, 8)} ${norm.substring(8)}"
         }
-        if (Regex("^1800\d{7}$").matches(norm)) {
+        if (Regex("^1800\\d{7}$").matches(norm)) {
             return "${norm.substring(0, 4)} ${norm.substring(4, 7)} ${norm.substring(7)}"
         }
         return norm
