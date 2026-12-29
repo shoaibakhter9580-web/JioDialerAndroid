@@ -10,12 +10,13 @@ import org.linphone.core.Call
 import org.linphone.core.Core
 import org.linphone.core.CoreListenerStub
 import org.linphone.core.Factory
+import org.linphone.core.MediaEncryption
 import org.linphone.core.RegistrationState
 import org.linphone.core.TransportType
 
 /**
  * Real Native SIP-over-TLS + Audio Engine powered by Linphone SDK.
- * Connects directly from Android over Wi-Fi to JioFiber ONT (jiofiber.local.html:5068 / 192.168.29.1:5068).
+ * Connects directly from Android over Wi-Fi to JioFiber / AirFiber ONT (:5068).
  */
 class SipEngine(
     context: Context,
@@ -87,7 +88,9 @@ class SipEngine(
             val factory = Factory.instance()
             factory.setDebugMode(false, "JioDialer")
             val created = factory.createCore(null, null, appContext)
-            // Required for local JioFiber ONT self-signed TLS certificates on port 5068
+            created.setUserAgent("JioJoin", "1.0")
+            created.setMediaEncryption(MediaEncryption.None)
+            // Required for local JioFiber / AirFiber ONT self-signed TLS certificates on port 5068
             created.verifyServerCertificates(false)
             created.verifyServerCn(false)
             created.addListener(coreListener)
@@ -159,6 +162,7 @@ class SipEngine(
                 accountParams.setRoutesAddresses(arrayOf(proxyAddr))
                 accountParams.setOutboundProxyEnabled(true)
             }
+            accountParams.setExpires(300)
             accountParams.setRegisterEnabled(true)
 
             val account = c.createAccount(accountParams)
