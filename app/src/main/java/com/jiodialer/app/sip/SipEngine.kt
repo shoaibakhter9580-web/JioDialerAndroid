@@ -73,10 +73,18 @@ class SipEngine(
                     onCallStatusChanged("Connected", true, false)
                 Call.State.Paused ->
                     onCallStatusChanged("On hold", true, false)
-                Call.State.End, Call.State.Released ->
+                Call.State.End, Call.State.Error -> {
+                    // Report the router's reason so a dropped call can be diagnosed
+                    val code = call.errorInfo.protocolCode
+                    val label = if (state == Call.State.Error || code >= 300) {
+                        "Call failed: $code $message"
+                    } else {
+                        "Call ended"
+                    }
+                    onCallStatusChanged(label, false, true)
+                }
+                Call.State.Released ->
                     onCallStatusChanged("Call ended", false, true)
-                Call.State.Error ->
-                    onCallStatusChanged(message.ifBlank { "SIP Call failed" }, false, true)
                 else -> Unit
             }
         }
