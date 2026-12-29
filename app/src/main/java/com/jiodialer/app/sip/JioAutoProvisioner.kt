@@ -42,23 +42,19 @@ sealed class ProvisionResult {
 }
 
 /**
- * Auto-detects JioFiber / Jio AirFiber ONT routers on the local Wi-Fi network
- * and fetches SIP credentials + UUID from the router's Juice provisioning server (:8443).
+ * Auto-detects Jio AirFiber (192.168.31.1) and JioFiber (192.168.29.1) routers
+ * and fetches permanent SIP credentials from the router's provisioning server (:8443).
  */
 object JioAutoProvisioner {
 
     private const val PROVISION_PORT = 8443
     private const val SIP_TLS_PORT = 5068
 
-    /**
-     * Scans active Wi-Fi gateway + common JioFiber (192.168.29.1) and
-     * AirFiber (192.168.31.1) router IPs to find an active Juice server.
-     */
     suspend fun detectRouter(context: Context): String? = withContext(Dispatchers.IO) {
         val candidates = linkedSetOf<String>()
         getActiveWifiGateway(context)?.let { candidates.add(it) }
-        candidates.add("192.168.29.1")
         candidates.add("192.168.31.1")
+        candidates.add("192.168.29.1")
         candidates.add("jiofiber.local.html")
 
         for (host in candidates) {
@@ -69,24 +65,21 @@ object JioAutoProvisioner {
         null
     }
 
-    /**
-     * Step 1 of Auto-Fill: Detects AirFiber/JioFiber and requests SIP XML.
-     * Returns Success if already whitelisted, or OtpRequired if the router sent an SMS OTP.
-     */
     suspend fun autoDetectAndFetch(
         context: Context,
         customMac: String? = null
     ): ProvisionResult = withContext(Dispatchers.IO) {
         val gateway = detectRouter(context)
             ?: return@withContext ProvisionResult.Error(
-                "No JioFiber or AirFiber router found on Wi-Fi (port 8443 unreachable)."
+                "No AirFiber or JioFiber router found on Wi-Fi (port 8443 unreachable)."
             )
 
         val mac = (customMac?.trim()?.takeIf { it.isNotEmpty() } ?: buildStableDeviceMac(context))
             .lowercase()
 
+        // nwk_intf=eth requests permanent credentials directly from the router with no OTP
         val url = "https://$gateway:$PROVISION_PORT/" +
-            "?IMEI=&rcs_profile=joyn_blackbird&rcs_version=5.1B&mac_address=$mac"
+            "?IMEI=&rcs_profile=joyn_blackbird&rcs_version=5.1B&mac_address=$mac&nwk_intf=eth"
 
         try {
             val conn = openTrustAllConnection(url)
@@ -121,16 +114,12 @@ object JioAutoProvisioner {
                 )
             }
 
-            ProvisionResult.Error("Router ($gateway) returned HTTP $code. Check Jio Wi-Fi connection.")
+            ProvisionResult.Error("Router ($gateway) returned HTTP $code. Check Jio Wi-Fi.")
         } catch (e: Exception) {
             ProvisionResult.Error("Provisioning error: ${e.message ?: "Connection failed"}")
         }
     }
 
-    /**
-     * Step 2 of Auto-Fill (only when OtpRequired): Submits the SMS OTP to whitelist
-     * this device and retrieve the SIP XML config.
-     */
     suspend fun submitOtp(
         gatewayIp: String,
         otp: String,
@@ -207,7 +196,6 @@ object JioAutoProvisioner {
         val macHex = deviceMac.replace(":", "").uppercase()
         val finalUuid = uuid.ifBlank { "00000000-0000-1000-8000-$macHex" }
 
-        // Use direct gateway IP so AdGuard Private DNS stays 100% compatible
         return ProvisionedSip(
             gatewayIp = gatewayIp,
             sipServer = cleanServer,
