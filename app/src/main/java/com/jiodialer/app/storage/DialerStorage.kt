@@ -120,7 +120,8 @@ class DialerStorage(context: Context) {
                 callMode = runCatching {
                     CallRouteMode.valueOf(o.optString("callMode", "AUTO"))
                 }.getOrDefault(CallRouteMode.AUTO),
-                autoFilled = o.optBoolean("autoFilled", false)
+                autoFilled = o.optBoolean("autoFilled", false),
+                uuid = o.optString("uuid", "")
             )
         } catch (_: Exception) {
             SipConfig()
@@ -137,6 +138,7 @@ class DialerStorage(context: Context) {
             put("displayName", config.displayName)
             put("callMode", config.callMode.name)
             put("autoFilled", config.autoFilled)
+            put("uuid", config.uuid)
         }
         prefs.edit().putString(KEY_SIP_CONFIG, o.toString()).apply()
     }
