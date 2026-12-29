@@ -82,6 +82,8 @@ class SipEngine(
         }
     }
 
+    private var instanceId: String = ""
+
     fun initialize() {
         if (core != null) return
         try {
@@ -93,6 +95,8 @@ class SipEngine(
             // Required for local JioFiber / AirFiber ONT self-signed TLS certificates on port 5068
             created.verifyServerCertificates(false)
             created.verifyServerCn(false)
+            // Identify as the same device the router approved during provisioning
+            if (instanceId.isNotBlank()) created.config.setString("misc", "uuid", instanceId)
             created.addListener(coreListener)
             created.start()
             core = created
@@ -109,6 +113,14 @@ class SipEngine(
             return false
         }
 
+        val id = config.uuid.trim().removePrefix("<").removeSuffix(">").removePrefix("urn:uuid:")
+        if (id != instanceId) {
+            // The ID is read when the core starts, so restart the core
+            core?.removeListener(coreListener)
+            core?.stop()
+            core = null
+            instanceId = id
+        }
         if (core == null) initialize()
         val c = core ?: run {
             onRegistrationChanged(SipRegState.FAILED, "SIP engine unavailable on this device")
