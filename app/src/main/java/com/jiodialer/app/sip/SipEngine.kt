@@ -1,0 +1,237 @@
+package com.jiodialer.app.sip
+
+import android.content.Context
+import android.media.AudioManager
+import android.media.ToneGenerator
+import com.jiodialer.app.model.SipConfig
+import com.jiodialer.app.model.SipRegState
+import org.linphone.core.Account
+import org.linphone.core.Call
+import org.linphone.core.Core
+import org.linphone.core.CoreListenerStub
+import org.linphone.core.Factory
+import org.linphone.core.RegistrationState
+import org.linphone.core.TransportType
+
+/**
+ * Real Native SIP-over-TLS + Audio Engine powered by Linphone SDK.
+ * Connects directly from Android over Wi-Fi to JioFiber ONT (jiofiber.local.html:5068).
+ */
+class SipEngine(
+    context: Context,
+    private val onRegistrationChanged: (SipRegState, String) -> Unit,
+    private val onCallStatusChanged: (stateLabel: String, connected: Boolean, ended: Boolean) -> Unit
+) {
+    private val appContext = context.applicationContext
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private var core: Core? = null
+    private var toneGenerator: ToneGenerator? = null
+
+    var isRegistered: Boolean = false
+        private set
+
+    private val coreListener = object : CoreListenerStub() {
+        override fun onAccountRegistrationStateChanged(
+            core: Core,
+            account: Account,
+            state: RegistrationState,
+            message: String
+        ) {
+            when (state) {
+                RegistrationState.Ok -> {
+                    isRegistered = true
+                    onRegistrationChanged(SipRegState.REGISTERED, "Connected")
+                }
+                RegistrationState.Progress -> {
+                    isRegistered = false
+                    onRegistrationChanged(SipRegState.REGISTERING, "Registering...")
+                }
+                RegistrationState.Failed -> {
+                    isRegistered = false
+                    onRegistrationChanged(SipRegState.FAILED, message.ifBlank { "Registration failed" })
+                }
+                else -> {
+                    isRegistered = false
+                    onRegistrationChanged(SipRegState.IDLE, message)
+                }
+            }
+        }
+
+        override fun onCallStateChanged(
+            core: Core,
+            call: Call,
+            state: Call.State,
+            message: String
+        ) {
+            when (state) {
+                Call.State.OutgoingInit, Call.State.OutgoingProgress ->
+                    onCallStatusChanged("Connecting via JioFiber SIP...", false, false)
+                Call.State.OutgoingRinging ->
+                    onCallStatusChanged("Ringing...", false, false)
+                Call.State.Connected, Call.State.StreamsRunning ->
+                    onCallStatusChanged("Connected", true, false)
+                Call.State.Paused ->
+                    onCallStatusChanged("On hold", true, false)
+                Call.State.End, Call.State.Released ->
+                    onCallStatusChanged("Call ended", false, true)
+                Call.State.Error ->
+                    onCallStatusChanged(message.ifBlank { "SIP Call failed" }, false, true)
+                else -> Unit
+            }
+        }
+    }
+
+    fun initialize() {
+        if (core != null) return
+        try {
+            val factory = Factory.instance()
+            factory.setDebugMode(false, "JioDialer")
+            val created = factory.createCore(null, null, appContext)
+            // Required for local JioFiber ONT self-signed TLS certificates on port 5068
+            created.verifyServerCertificates(false)
+            created.verifyServerCn(false)
+            created.addListener(coreListener)
+            created.start()
+            core = created
+        } catch (_: Throwable) {
+            // Gracefully stay idle if device ABI lacks native libs (emulator etc.)
+            core = null
+        }
+
+        toneGenerator = runCatching { ToneGenerator(AudioManager.STREAM_DTMF, 75) }.getOrNull()
+    }
+
+    fun register(config: SipConfig): Boolean {
+        if (config.username.isBlank() || config.password.isBlank()) {
+            onRegistrationChanged(SipRegState.IDLE, "Enter SIP username & password in menu")
+            return false
+        }
+
+        if (core == null) initialize()
+        val c = core ?: run {
+            onRegistrationChanged(SipRegState.FAILED, "SIP engine unavailable on this device")
+            return false
+        }
+
+        return try {
+            c.clearAllAuthInfo()
+            c.clearAccounts()
+
+            val domain = config.sipServer.trim().ifBlank { JioWifiDetector.DEFAULT_JIO_DOMAIN }
+            val proxyRaw = config.outboundProxy.trim().ifBlank {
+                "${JioWifiDetector.DEFAULT_JIO_HOST}:${JioWifiDetector.DEFAULT_JIO_PORT}"
+            }
+
+            val transportType = when (config.transport.uppercase()) {
+                "TCP" -> TransportType.Tcp
+                "UDP" -> TransportType.Udp
+                else -> TransportType.Tls
+            }
+
+            val factory = Factory.instance()
+            val authInfo = factory.createAuthInfo(
+                config.username.trim(),
+                null,
+                config.password,
+                null,
+                null,
+                domain
+            )
+            c.addAuthInfo(authInfo)
+
+            val accountParams = c.createAccountParams()
+            val identity = factory.createAddress("sip:${config.username.trim()}@$domain")
+            val proxyAddr = factory.createAddress("sip:$proxyRaw")
+            proxyAddr?.setTransport(transportType)
+
+            if (identity != null) {
+                identity.setDisplayName(config.displayName.ifBlank { "JioFiber Phone" })
+                accountParams.setIdentityAddress(identity)
+            }
+            if (proxyAddr != null) {
+                accountParams.setServerAddress(proxyAddr)
+                accountParams.setRoutesAddresses(arrayOf(proxyAddr))
+            }
+            accountParams.setRegisterEnabled(true)
+
+            val account = c.createAccount(accountParams)
+            c.addAccount(account)
+            c.setDefaultAccount(account)
+            onRegistrationChanged(SipRegState.REGISTERING, "Registering over ${config.transport}...")
+            true
+        } catch (e: Exception) {
+            onRegistrationChanged(SipRegState.FAILED, e.message ?: "SIP setup error")
+            false
+        }
+    }
+
+    fun startCall(normalizedNumber: String): Boolean {
+        val c = core ?: return false
+        return try {
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            val remote = c.interpretUrl(normalizedNumber) ?: return false
+            val params = c.createCallParams(null) ?: return false
+            c.inviteAddressWithParams(remote, params)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun setMuted(muted: Boolean) {
+        core?.enableMic(!muted)
+    }
+
+    fun setSpeaker(enabled: Boolean) {
+        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        audioManager.isSpeakerphoneOn = enabled
+    }
+
+    fun setHold(hold: Boolean) {
+        val call = core?.getCurrentCall() ?: return
+        if (hold) call.pause() else call.resume()
+    }
+
+    fun sendDtmf(digit: Char) {
+        playKeypadTone(digit)
+        core?.getCurrentCall()?.sendDtmf(digit)
+    }
+
+    fun playKeypadTone(digit: Char) {
+        val tone = when (digit) {
+            '0' -> ToneGenerator.TONE_DTMF_0
+            '1' -> ToneGenerator.TONE_DTMF_1
+            '2' -> ToneGenerator.TONE_DTMF_2
+            '3' -> ToneGenerator.TONE_DTMF_3
+            '4' -> ToneGenerator.TONE_DTMF_4
+            '5' -> ToneGenerator.TONE_DTMF_5
+            '6' -> ToneGenerator.TONE_DTMF_6
+            '7' -> ToneGenerator.TONE_DTMF_7
+            '8' -> ToneGenerator.TONE_DTMF_8
+            '9' -> ToneGenerator.TONE_DTMF_9
+            '*' -> ToneGenerator.TONE_DTMF_S
+            '#' -> ToneGenerator.TONE_DTMF_P
+            else -> return
+        }
+        runCatching { toneGenerator?.startTone(tone, 110) }
+    }
+
+    fun hangup() {
+        runCatching {
+            core?.getCurrentCall()?.terminate()
+            audioManager.isSpeakerphoneOn = false
+            audioManager.mode = AudioManager.MODE_NORMAL
+        }
+    }
+
+    fun destroy() {
+        runCatching {
+            hangup()
+            core?.removeListener(coreListener)
+            core?.stop()
+            core = null
+            toneGenerator?.release()
+            toneGenerator = null
+        }
+    }
+}

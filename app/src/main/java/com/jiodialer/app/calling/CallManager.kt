@@ -1,0 +1,170 @@
+package com.jiodialer.app.calling
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.core.content.ContextCompat
+import com.jiodialer.app.model.ActiveCallState
+import com.jiodialer.app.model.CallRouteMode
+import com.jiodialer.app.model.SipConfig
+import com.jiodialer.app.sip.SipEngine
+import com.jiodialer.app.utils.PhoneFormat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/**
+ * Central Calling Function (separate module):
+ * Every click from Favorites, Recents, Contacts, or Keypad goes through placeCall().
+ * 1) Enforces +91 default country code.
+ * 2) Routes through JioFiber SIP-TLS (Linphone SDK) when on JioFiber Wi-Fi & registered.
+ * 3) Automatically falls back to native Android Phone SIM call when SIP isn't active.
+ */
+class CallManager(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val sipEngine: SipEngine,
+    private val onCallLogged: (name: String, normalizedPhone: String, contactId: String?) -> Unit,
+    private val onToast: (String) -> Unit
+) {
+    private val _activeCall = MutableStateFlow<ActiveCallState?>(null)
+    val activeCall: StateFlow<ActiveCallState?> = _activeCall.asStateFlow()
+
+    private var timerJob: Job? = null
+
+    fun handleSipCallEvent(statusLabel: String, connected: Boolean, ended: Boolean) {
+        if (ended) {
+            stopTimer()
+            _activeCall.value = null
+            return
+        }
+        val current = _activeCall.value ?: return
+        _activeCall.value = current.copy(statusText = statusLabel, isConnected = connected)
+        if (connected && timerJob == null) {
+            startTimer()
+        }
+    }
+
+    fun placeCall(
+        rawPhone: String,
+        displayName: String = "",
+        contactId: String? = null,
+        sipConfig: SipConfig
+    ) {
+        val normalized = PhoneFormat.normalizeIndianNumber(rawPhone)
+        if (normalized.isBlank()) {
+            onToast("Enter a valid number")
+            return
+        }
+
+        val finalName = displayName.ifBlank { PhoneFormat.formatDisplayNumber(normalized) }
+        onCallLogged(finalName, normalized, contactId)
+
+        val useSip = when (sipConfig.callMode) {
+            CallRouteMode.SIP_ONLY -> true
+            CallRouteMode.SIM_ONLY -> false
+            CallRouteMode.AUTO -> sipEngine.isRegistered
+        }
+
+        if (useSip) {
+            val started = sipEngine.startCall(normalized)
+            if (started) {
+                _activeCall.value = ActiveCallState(
+                    name = finalName,
+                    phone = normalized,
+                    formattedPhone = PhoneFormat.formatDisplayNumber(normalized),
+                    routeLabel = "JioFiber SIP • ${sipConfig.transport}",
+                    statusText = "Connecting via JioFiber SIP..."
+                )
+                return
+            } else {
+                onToast("JioFiber SIP not registered — calling via Phone SIM")
+            }
+        }
+
+        dialViaNativeSim(normalized)
+    }
+
+    fun dialViaNativeSim(rawPhone: String) {
+        val normalized = PhoneFormat.normalizeIndianNumber(rawPhone)
+        if (normalized.isBlank()) return
+
+        val hasCallPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CALL_PHONE
+        ) == PackageManager.PERMISSION_GRANTED
+
+        val action = if (hasCallPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL
+        val intent = Intent(action, Uri.parse("tel:${Uri.encode(normalized)}")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            onToast("No phone dialer found on this device")
+        }
+    }
+
+    fun toggleMute() {
+        val cur = _activeCall.value ?: return
+        val next = !cur.isMuted
+        sipEngine.setMuted(next)
+        _activeCall.value = cur.copy(isMuted = next)
+    }
+
+    fun toggleSpeaker() {
+        val cur = _activeCall.value ?: return
+        val next = !cur.isSpeaker
+        sipEngine.setSpeaker(next)
+        _activeCall.value = cur.copy(isSpeaker = next)
+    }
+
+    fun toggleHold() {
+        val cur = _activeCall.value ?: return
+        val next = !cur.isOnHold
+        sipEngine.setHold(next)
+        _activeCall.value = cur.copy(
+            isOnHold = next,
+            statusText = if (next) "On hold" else PhoneFormat.formatDuration(cur.durationSeconds)
+        )
+    }
+
+    fun sendDtmf(digit: Char) {
+        sipEngine.sendDtmf(digit)
+    }
+
+    fun endCall() {
+        stopTimer()
+        sipEngine.hangup()
+        _activeCall.value = null
+    }
+
+    private fun startTimer() {
+        stopTimer()
+        timerJob = scope.launch {
+            var secs = 0
+            while (true) {
+                delay(1000L)
+                secs++
+                val cur = _activeCall.value ?: break
+                if (!cur.isOnHold) {
+                    _activeCall.value = cur.copy(
+                        durationSeconds = secs,
+                        statusText = PhoneFormat.formatDuration(secs)
+                    )
+                }
+            }
+        }
+    }
+
+    private fun stopTimer() {
+        timerJob?.cancel()
+        timerJob = null
+    }
+}
