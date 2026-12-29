@@ -40,6 +40,7 @@ class CallManager(
 
     fun handleSipCallEvent(statusLabel: String, connected: Boolean, ended: Boolean) {
         if (ended) {
+            if (statusLabel.startsWith("Call failed")) onToast(statusLabel)
             stopTimer()
             _activeCall.value = null
             return
