@@ -69,5 +69,11 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
     // Native SIP-over-TLS + RTP/SRTP Audio Engine (connects directly to jiofiber.local.html:5068)
-    implementation("org.linphone:linphone-sdk-android:5.2.+")
+    // Use the locally built AMR-enabled SDK when present
+    val amrAar = file("libs/linphone-sdk-amr.aar")
+    if (amrAar.exists()) {
+        implementation(files(amrAar))
+    } else {
+        implementation("org.linphone:linphone-sdk-android:5.2.+")
+    }
 }
