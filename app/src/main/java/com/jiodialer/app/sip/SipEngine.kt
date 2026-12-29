@@ -15,7 +15,7 @@ import org.linphone.core.TransportType
 
 /**
  * Real Native SIP-over-TLS + Audio Engine powered by Linphone SDK.
- * Connects directly from Android over Wi-Fi to JioFiber ONT (jiofiber.local.html:5068).
+ * Connects directly from Android over Wi-Fi to JioFiber ONT (jiofiber.local.html:5068 / 192.168.29.1:5068).
  */
 class SipEngine(
     context: Context,
@@ -94,84 +94,97 @@ class SipEngine(
             created.start()
             core = created
         } catch (_: Throwable) {
-            // Gracefully stay idle if device ABI lacks native libs (emulator etc.)
             core = null
         }
 
         toneGenerator = runCatching { ToneGenerator(AudioManager.STREAM_DTMF, 75) }.getOrNull()
     }
 
-   fun register(config: SipConfig): Boolean {
-    if (config.username.isBlank() || config.password.isBlank()) {
-        onRegistrationChanged(SipRegState.IDLE, "Enter SIP username & password in menu")
-        return false
+    fun register(config: SipConfig): Boolean {
+        if (config.username.isBlank() || config.password.isBlank()) {
+            onRegistrationChanged(SipRegState.IDLE, "Enter SIP username & password in menu")
+            return false
+        }
+
+        if (core == null) initialize()
+        val c = core ?: run {
+            onRegistrationChanged(SipRegState.FAILED, "SIP engine unavailable on this device")
+            return false
+        }
+
+        return try {
+            c.clearAllAuthInfo()
+            c.clearAccounts()
+
+            val domain = config.sipServer.trim()
+                .replace("ue.win.ims.jio.com", "ue.wln.ims.jio.com")
+                .ifBlank { "ue.wln.ims.jio.com" }
+
+            val proxyRaw = config.outboundProxy.trim().ifBlank {
+                "${JioWifiDetector.DEFAULT_JIO_HOST}:${JioWifiDetector.DEFAULT_JIO_PORT}"
+            }
+
+            val transportType = when (config.transport.uppercase()) {
+                "TCP" -> TransportType.Tcp
+                "UDP" -> TransportType.Udp
+                else -> TransportType.Tls
+            }
+
+            // Strip any @domain if pasted, then build JioFiber's required Login ID (no '+')
+            val cleanUser = config.username.trim().substringBefore("@")
+            val authLogin = "${cleanUser.removePrefix("+")}@$domain"
+
+            val factory = Factory.instance()
+            val authInfo = factory.createAuthInfo(
+                cleanUser,
+                authLogin,
+                config.password.trim(),
+                null,
+                null,
+                domain
+            )
+            c.addAuthInfo(authInfo)
+
+            val accountParams = c.createAccountParams()
+            val identity = factory.createAddress("sip:$cleanUser@$domain")
+            val proxyAddr = factory.createAddress("sip:$proxyRaw")
+            proxyAddr?.setTransport(transportType)
+
+            if (identity != null) {
+                identity.setDisplayName(config.displayName.ifBlank { "JioFiber Phone" })
+                accountParams.setIdentityAddress(identity)
+            }
+            if (proxyAddr != null) {
+                accountParams.setServerAddress(proxyAddr)
+                accountParams.setRoutesAddresses(arrayOf(proxyAddr))
+                accountParams.setOutboundProxyEnabled(true)
+            }
+            accountParams.setRegisterEnabled(true)
+
+            val account = c.createAccount(accountParams)
+            c.addAccount(account)
+            c.setDefaultAccount(account)
+            onRegistrationChanged(SipRegState.REGISTERING, "Registering over ${config.transport}...")
+            true
+        } catch (e: Exception) {
+            onRegistrationChanged(SipRegState.FAILED, e.message ?: "SIP setup error")
+            false
+        }
     }
 
-    if (core == null) initialize()
-    val c = core ?: run {
-        onRegistrationChanged(SipRegState.FAILED, "SIP engine unavailable on this device")
-        return false
+    fun startCall(normalizedNumber: String): Boolean {
+        val c = core ?: return false
+        return try {
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            val remote = c.interpretUrl(normalizedNumber) ?: return false
+            val params = c.createCallParams(null) ?: return false
+            c.inviteAddressWithParams(remote, params)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
-    return try {
-        c.clearAllAuthInfo()
-        c.clearAccounts()
-
-        val domain = config.sipServer.trim()
-            .replace("ue.win.ims.jio.com", "ue.wln.ims.jio.com")
-            .ifBlank { "ue.wln.ims.jio.com" }
-
-        val proxyRaw = config.outboundProxy.trim().ifBlank {
-            "${JioWifiDetector.DEFAULT_JIO_HOST}:${JioWifiDetector.DEFAULT_JIO_PORT}"
-        }
-
-        val transportType = when (config.transport.uppercase()) {
-            "TCP" -> TransportType.Tcp
-            "UDP" -> TransportType.Udp
-            else -> TransportType.Tls
-        }
-
-        // Strip any @domain if pasted, then build JioFiber's required Login ID (no '+')
-        val cleanUser = config.username.trim().substringBefore("@")
-        val authLogin = "${cleanUser.removePrefix("+")}@$domain"
-
-        val factory = Factory.instance()
-        val authInfo = factory.createAuthInfo(
-            cleanUser,
-            authLogin,
-            config.password.trim(),
-            null,
-            null,
-            domain
-        )
-        c.addAuthInfo(authInfo)
-
-        val accountParams = c.createAccountParams()
-        val identity = factory.createAddress("sip:$cleanUser@$domain")
-        val proxyAddr = factory.createAddress("sip:$proxyRaw")
-        proxyAddr?.setTransport(transportType)
-
-        if (identity != null) {
-            identity.setDisplayName(config.displayName.ifBlank { "JioFiber Phone" })
-            accountParams.setIdentityAddress(identity)
-        }
-        if (proxyAddr != null) {
-            accountParams.setServerAddress(proxyAddr)
-            accountParams.setRoutesAddresses(arrayOf(proxyAddr))
-            accountParams.setOutboundProxyEnabled(true)
-        }
-        accountParams.setRegisterEnabled(true)
-
-        val account = c.createAccount(accountParams)
-        c.addAccount(account)
-        c.setDefaultAccount(account)
-        onRegistrationChanged(SipRegState.REGISTERING, "Registering over ${config.transport}...")
-        true
-    } catch (e: Exception) {
-        onRegistrationChanged(SipRegState.FAILED, e.message ?: "SIP setup error")
-        false
-    }
-}
     fun setMuted(muted: Boolean) {
         core?.setMicEnabled(!muted)
     }
