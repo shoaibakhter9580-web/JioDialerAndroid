@@ -179,7 +179,7 @@ class SipEngine(
     }
 
     fun setMuted(muted: Boolean) {
-        core?.enableMic(!muted)
+        core?.setMicEnabled(!muted)
     }
 
     fun setSpeaker(enabled: Boolean) {
