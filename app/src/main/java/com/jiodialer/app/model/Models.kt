@@ -62,7 +62,8 @@ data class SipConfig(
     val password: String = "",
     val displayName: String = "JioFiber Phone",
     val callMode: CallRouteMode = CallRouteMode.AUTO,
-    val autoFilled: Boolean = false
+    val autoFilled: Boolean = false,
+    val uuid: String = ""
 )
 
 data class WifiSipStatus(
