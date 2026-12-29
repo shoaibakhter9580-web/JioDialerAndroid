@@ -174,6 +174,11 @@ class SipEngine(
                 accountParams.setRoutesAddresses(arrayOf(proxyAddr))
                 accountParams.setOutboundProxyEnabled(true)
             }
+            // Router expects <00000000-0000-1000-8000-0000XXXXXXXX>, without "urn:uuid:".
+            // Linphone keeps this value instead of adding its own.
+            if (instanceId.isNotBlank()) {
+                accountParams.contactParameters = "+sip.instance=\"<$instanceId>\""
+            }
             accountParams.setExpires(300)
             accountParams.setRegisterEnabled(true)
 

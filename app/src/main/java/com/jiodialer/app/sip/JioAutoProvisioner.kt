@@ -194,7 +194,7 @@ object JioAutoProvisioner {
         val cleanUser = username.substringBefore("@")
             .let { if (it.startsWith("+")) it else "+$it" }
         val macHex = deviceMac.replace(":", "").uppercase()
-        val finalUuid = uuid.ifBlank { "00000000-0000-1000-8000-$macHex" }
+        val finalUuid = "00000000-0000-1000-8000-0000${macHex.takeLast(8)}"
 
         return ProvisionedSip(
             gatewayIp = gatewayIp,
@@ -231,9 +231,9 @@ object JioAutoProvisioner {
         val raw = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
             .orEmpty()
             .filter { it.isDigit() || it.lowercaseChar() in 'a'..'f' }
-            .padEnd(12, 'a')
-            .take(12)
-        return raw.chunked(2).joinToString(":")
+            .padEnd(8, 'a')
+            .take(8)
+        return "00:00:" + raw.chunked(2).joinToString(":")
     }
 
     private fun openTrustAllConnection(urlStr: String): HttpsURLConnection {
