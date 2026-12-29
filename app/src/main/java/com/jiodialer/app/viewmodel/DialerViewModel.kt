@@ -15,7 +15,9 @@ import com.jiodialer.app.model.DialerTab
 import com.jiodialer.app.model.HomeFilter
 import com.jiodialer.app.model.SipConfig
 import com.jiodialer.app.model.WifiSipStatus
+import com.jiodialer.app.sip.JioAutoProvisioner
 import com.jiodialer.app.sip.JioWifiDetector
+import com.jiodialer.app.sip.ProvisionResult
 import com.jiodialer.app.sip.SipEngine
 import com.jiodialer.app.storage.DialerStorage
 import com.jiodialer.app.utils.PhoneFormat
@@ -105,7 +107,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     private fun autoFillJioFiberSip(host: String, port: Int) {
         val current = _sipConfig.value
         val updated = current.copy(
-            sipServer = JioWifiDetector.DEFAULT_JIO_DOMAIN,
+            sipServer = "ue.wln.ims.jio.com",
             outboundProxy = "$host:$port",
             transport = "TLS",
             autoFilled = true
@@ -113,9 +115,26 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         _sipConfig.value = updated
         storage.saveSipConfig(updated)
 
-        // Automatically register on JioFiber Wi-Fi if user saved credentials once
         if (updated.username.isNotBlank() && updated.password.isNotBlank()) {
             sipEngine.register(updated)
+        } else {
+            viewModelScope.launch {
+                val result = JioAutoProvisioner.autoDetectAndFetch(getApplication())
+                if (result is ProvisionResult.Success) {
+                    val filled = _sipConfig.value.copy(
+                        sipServer = result.sip.sipServer,
+                        outboundProxy = result.sip.outboundProxy,
+                        transport = "TLS",
+                        username = result.sip.username,
+                        password = result.sip.password,
+                        autoFilled = true
+                    )
+                    _sipConfig.value = filled
+                    storage.saveSipConfig(filled)
+                    sipEngine.register(filled)
+                    emitToast("Auto-filled JioFiber/AirFiber SIP")
+                }
+            }
         }
     }
 
