@@ -127,6 +127,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                         transport = "TLS",
                         username = result.sip.username,
                         password = result.sip.password,
+                        uuid = result.sip.uuid,
                         autoFilled = true
                     )
                     _sipConfig.value = filled
