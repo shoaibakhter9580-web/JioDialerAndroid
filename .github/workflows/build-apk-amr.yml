@@ -2,6 +2,8 @@ name: Build APK with AMR
 
 on:
   workflow_dispatch:
+  push:
+    branches: [build/airfiber-codec-fallback]
 
 jobs:
   build:
