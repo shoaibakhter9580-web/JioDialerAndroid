@@ -30,7 +30,8 @@ class DialerStorage(context: Context) {
                             phone = o.optString("phone"),
                             favorite = o.optBoolean("favorite", false),
                             spam = o.optBoolean("spam", false),
-                            label = o.optString("label", "Phone")
+                            label = o.optString("label", "Phone"),
+                            photoUri = o.optString("photoUri", "").takeIf { it.isNotBlank() }
                         )
                     )
                 }
@@ -51,6 +52,7 @@ class DialerStorage(context: Context) {
                     put("favorite", c.favorite)
                     put("spam", c.spam)
                     put("label", c.label)
+                    put("photoUri", c.photoUri.orEmpty())
                 }
             )
         }

@@ -154,7 +154,7 @@ fun KeypadScreen(
                                 .padding(horizontal = 14.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ContactAvatar(name = c.name)
+                            ContactAvatar(name = c.name, photoUri = c.photoUri)
                             Spacer(Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(

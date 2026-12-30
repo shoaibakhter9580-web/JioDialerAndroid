@@ -75,6 +75,7 @@ fun HomeScreen(
 ) {
     val q = searchQuery.trim().lowercase()
 
+    val contactsByNumber = remember(contacts) { contacts.associateBy { PhoneFormat.last10Digits(it.phone) } }
     val favorites = remember(contacts, q) {
         contacts.filter {
             it.favorite && (q.isEmpty() || it.name.lowercase().contains(q) || it.phone.contains(q))
@@ -209,7 +210,7 @@ fun HomeScreen(
                                 .padding(vertical = 2.dp)
                         ) {
                             Box(modifier = Modifier.size(58.dp)) {
-                                ContactAvatar(name = fav.name, size = 58.dp, fontSize = 25)
+                                ContactAvatar(name = fav.name, size = 58.dp, fontSize = 25, photoUri = fav.photoUri)
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.BottomEnd)
@@ -326,7 +327,10 @@ fun HomeScreen(
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ContactAvatar(name = log.name)
+                            ContactAvatar(
+                                name = log.name,
+                                photoUri = contactsByNumber[PhoneFormat.last10Digits(log.phone)]?.photoUri
+                            )
                             Spacer(Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(

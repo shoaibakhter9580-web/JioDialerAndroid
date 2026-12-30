@@ -48,6 +48,7 @@ import com.jiodialer.app.ui.theme.DialerColors
 @Composable
 fun CallOverlayScreen(
     call: ActiveCallState,
+    photoUri: String?,
     onToggleMute: () -> Unit,
     onToggleSpeaker: () -> Unit,
     onToggleHold: () -> Unit,
@@ -85,7 +86,7 @@ fun CallOverlayScreen(
                 )
             }
             Spacer(Modifier.height(18.dp))
-            ContactAvatar(name = call.name, size = 94.dp, fontSize = 38)
+            ContactAvatar(name = call.name, size = 94.dp, fontSize = 38, photoUri = photoUri)
             Spacer(Modifier.height(14.dp))
             Text(
                 text = call.name,

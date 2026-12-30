@@ -108,19 +108,17 @@ class CallManager(
         }
 
         if (useSip) {
-            val started = sipEngine.startCall(normalized)
-            if (started) {
-                _activeCall.value = ActiveCallState(
-                    name = finalName,
-                    phone = normalized,
-                    formattedPhone = PhoneFormat.formatDisplayNumber(normalized),
-                    routeLabel = "JioFiber SIP • ${sipConfig.transport}",
-                    statusText = "Connecting via JioFiber SIP..."
-                )
-                return
-            } else {
-                onToast("JioFiber SIP not registered — calling via Phone SIM")
-            }
+            _activeCall.value = ActiveCallState(
+                name = finalName,
+                phone = normalized,
+                formattedPhone = PhoneFormat.formatDisplayNumber(normalized),
+                routeLabel = "JioFiber SIP • ${sipConfig.transport}",
+                statusText = "Connecting via JioFiber SIP..."
+            )
+            // Linphone can deliver outgoing state changes inside startCall().
+            if (sipEngine.startCall(normalized) || _activeCall.value == null) return
+            finish()
+            onToast("JioFiber SIP unavailable — calling via Phone SIM")
         }
 
         dialViaNativeSim(normalized)
@@ -156,8 +154,9 @@ class CallManager(
     fun toggleSpeaker() {
         val cur = _activeCall.value ?: return
         val next = !cur.isSpeaker
-        sipEngine.setSpeaker(next)
-        _activeCall.value = cur.copy(isSpeaker = next)
+        if (sipEngine.setSpeaker(next)) {
+            _activeCall.value = cur.copy(isSpeaker = next)
+        }
     }
 
     fun toggleHold() {

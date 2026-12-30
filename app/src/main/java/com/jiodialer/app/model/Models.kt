@@ -39,7 +39,8 @@ data class Contact(
     val phone: String,
     val favorite: Boolean = false,
     val spam: Boolean = false,
-    val label: String = "Phone"
+    val label: String = "Phone",
+    val photoUri: String? = null
 )
 
 data class CallLogItem(

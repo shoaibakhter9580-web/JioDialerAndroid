@@ -201,7 +201,7 @@ fun ContactsScreen(
                                 .padding(horizontal = 14.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ContactAvatar(name = contact.name)
+                            ContactAvatar(name = contact.name, photoUri = contact.photoUri)
                             Spacer(Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(

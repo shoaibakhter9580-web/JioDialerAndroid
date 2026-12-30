@@ -36,7 +36,9 @@ object ContactImporter {
         val seen = HashSet<String>()
         val projection = arrayOf(
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-            ContactsContract.CommonDataKinds.Phone.NUMBER
+            ContactsContract.CommonDataKinds.Phone.NUMBER,
+            ContactsContract.CommonDataKinds.Phone.PHOTO_URI,
+            ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI
         )
 
         context.contentResolver.query(
@@ -48,12 +50,16 @@ object ContactImporter {
         )?.use { cursor ->
             val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
             val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+            val photoIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.PHOTO_URI)
+            val thumbnailIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI)
             while (cursor.moveToNext()) {
                 val rawName = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty().trim() else ""
                 val rawNum = if (numIdx >= 0) cursor.getString(numIdx).orEmpty().trim() else ""
                 val normPhone = PhoneFormat.normalizeIndianNumber(rawNum)
                 if (normPhone.isBlank()) continue
                 val key = "${rawName.lowercase()}::${PhoneFormat.last10Digits(normPhone)}"
+                val photoUri = (if (photoIdx >= 0) cursor.getString(photoIdx) else null)
+                    ?: if (thumbnailIdx >= 0) cursor.getString(thumbnailIdx) else null
                 if (seen.add(key)) {
                     result.add(
                         Contact(
@@ -61,7 +67,8 @@ object ContactImporter {
                             name = rawName.ifBlank { normPhone },
                             phone = normPhone,
                             favorite = false,
-                            label = "Phone"
+                            label = "Phone",
+                            photoUri = photoUri
                         )
                     )
                 }

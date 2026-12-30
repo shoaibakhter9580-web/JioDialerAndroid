@@ -87,6 +87,7 @@ import com.jiodialer.app.ui.keypad.KeypadScreen
 import com.jiodialer.app.ui.settings.SipSettingsDrawer
 import com.jiodialer.app.ui.theme.DialerColors
 import com.jiodialer.app.ui.theme.JioDialerTheme
+import com.jiodialer.app.utils.PhoneFormat
 import com.jiodialer.app.viewmodel.DialerViewModel
 import kotlinx.coroutines.launch
 
@@ -488,6 +489,9 @@ private fun JioDialerApp(viewModel: DialerViewModel) {
         activeCall?.let { callState ->
             CallOverlayScreen(
                 call = callState,
+                photoUri = contacts.firstOrNull {
+                    PhoneFormat.last10Digits(it.phone) == PhoneFormat.last10Digits(callState.phone)
+                }?.photoUri,
                 onToggleMute = { viewModel.callManager.toggleMute() },
                 onToggleSpeaker = { viewModel.callManager.toggleSpeaker() },
                 onToggleHold = { viewModel.callManager.toggleHold() },

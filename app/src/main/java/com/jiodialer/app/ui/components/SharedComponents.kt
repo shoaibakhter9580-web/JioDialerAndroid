@@ -1,5 +1,8 @@
 package com.jiodialer.app.ui.components
 
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,13 +36,20 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,13 +60,46 @@ import com.jiodialer.app.model.Contact
 import com.jiodialer.app.ui.theme.DialerColors
 import com.jiodialer.app.utils.AvatarColors
 import com.jiodialer.app.utils.PhoneFormat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun ContactAvatar(
     name: String,
     size: Dp = 44.dp,
-    fontSize: Int = 20
+    fontSize: Int = 20,
+    photoUri: String? = null
 ) {
+    val resolver = LocalContext.current.contentResolver
+    val pixels = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(1) }
+    val photo = key(photoUri, pixels) {
+        produceState<ImageBitmap?>(null) {
+            val uri = photoUri?.let(Uri::parse) ?: return@produceState
+            value = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                    val sample = (minOf(bounds.outWidth, bounds.outHeight) / pixels).coerceAtLeast(1)
+                    val options = BitmapFactory.Options().apply {
+                        inSampleSize = Integer.highestOneBit(sample)
+                    }
+                    resolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, options)?.asImageBitmap()
+                    }
+                }.getOrNull()
+            }
+        }.value
+    }
+    if (photo != null) {
+        Image(
+            bitmap = photo,
+            contentDescription = null,
+            modifier = Modifier.size(size).clip(CircleShape),
+            contentScale = ContentScale.Crop
+        )
+        return
+    }
+
     val initial = AvatarColors.initial(name)
     if (initial.isEmpty()) {
         Box(
@@ -252,7 +295,7 @@ fun FavoritePickerDialog(
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                ContactAvatar(name = c.name, size = 38.dp, fontSize = 17)
+                                ContactAvatar(name = c.name, size = 38.dp, fontSize = 17, photoUri = c.photoUri)
                                 Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(

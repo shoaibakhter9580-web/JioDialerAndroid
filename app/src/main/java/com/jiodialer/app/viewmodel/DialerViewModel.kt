@@ -99,6 +99,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun autoFillJioFiberSip(host: String, port: Int) {
         val current = _sipConfig.value
+        if (current.username.isNotBlank() && current.password.isNotBlank()) {
+            sipEngine.register(current)
+            return
+        }
         val updated = current.copy(
             sipServer = "ue.wln.ims.jio.com",
             outboundProxy = "$host:$port",
@@ -108,26 +112,22 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         _sipConfig.value = updated
         storage.saveSipConfig(updated)
 
-        if (updated.username.isNotBlank() && updated.password.isNotBlank()) {
-            sipEngine.register(updated)
-        } else {
-            viewModelScope.launch {
-                val result = JioAutoProvisioner.autoDetectAndFetch(getApplication())
-                if (result is ProvisionResult.Success) {
-                    val filled = _sipConfig.value.copy(
-                        sipServer = result.sip.sipServer,
-                        outboundProxy = result.sip.outboundProxy,
-                        transport = "TLS",
-                        username = result.sip.username,
-                        password = result.sip.password,
-                        uuid = result.sip.uuid,
-                        autoFilled = true
-                    )
-                    _sipConfig.value = filled
-                    storage.saveSipConfig(filled)
-                    sipEngine.register(filled)
-                    emitToast("Auto-filled JioFiber/AirFiber SIP")
-                }
+        viewModelScope.launch {
+            val result = JioAutoProvisioner.autoDetectAndFetch(getApplication())
+            if (result is ProvisionResult.Success) {
+                val filled = _sipConfig.value.copy(
+                    sipServer = result.sip.sipServer,
+                    outboundProxy = result.sip.outboundProxy,
+                    transport = "TLS",
+                    username = result.sip.username,
+                    password = result.sip.password,
+                    uuid = result.sip.uuid,
+                    autoFilled = true
+                )
+                _sipConfig.value = filled
+                storage.saveSipConfig(filled)
+                sipEngine.register(filled)
+                emitToast("Auto-filled JioFiber/AirFiber SIP")
             }
         }
     }
@@ -300,10 +300,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun syncAndroidPhonebook() {
         viewModelScope.launch {
-            val imported = withContext(Dispatchers.IO) {
-                ContactImporter.readPhonebookContacts(getApplication())
-            }
-            mergeImportedContacts(imported)
+            val current = _contacts.value
+            val synced = withContext(Dispatchers.IO) { PhoneSync.contacts(getApplication(), current) }
+            _contacts.value = synced
+            storage.saveContacts(synced)
+            emitToast("Phone contacts synced")
         }
     }
 

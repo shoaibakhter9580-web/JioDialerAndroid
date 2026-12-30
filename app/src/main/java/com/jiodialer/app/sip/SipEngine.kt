@@ -3,11 +3,16 @@ package com.jiodialer.app.sip
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import com.jiodialer.app.model.SipConfig
 import com.jiodialer.app.model.SipRegState
 import org.linphone.core.Account
+import org.linphone.core.AudioDevice
 import org.linphone.core.Call
 import org.linphone.core.CallStats
 import org.linphone.core.LogLevel
@@ -34,7 +39,20 @@ class SipEngine(
     private var core: Core? = null
     private var toneGenerator: ToneGenerator? = null
     private var trackedCall: Call? = null
+    private data class OutgoingAttempt(
+        val number: String,
+        var remoteAlerted: Boolean = false,
+        var retryCodecs: Set<String> = emptySet(),
+        var retryAfterRelease: Boolean = false
+    )
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val preferredCodecs = setOf("AMR-WB", "AMR", "PCMA", "PCMU")
+    private var outgoingAttempt: OutgoingAttempt? = null
     private var lastConfig: SipConfig? = null
+    private var isRegistering = false
+    private var speakerRequested = false
+    private var previousOutput: AudioDevice? = null
 
     var onReport: (String) -> Unit = {}
     var onIncomingCall: (number: String, name: String) -> Unit = { _, _ -> }
@@ -91,18 +109,22 @@ class SipEngine(
         ) {
             when (state) {
                 RegistrationState.Ok -> {
+                    isRegistering = false
                     isRegistered = true
                     onRegistrationChanged(SipRegState.REGISTERED, "Connected")
                 }
                 RegistrationState.Progress -> {
+                    isRegistering = true
                     isRegistered = false
                     onRegistrationChanged(SipRegState.REGISTERING, "Registering...")
                 }
                 RegistrationState.Failed -> {
+                    isRegistering = false
                     isRegistered = false
                     onRegistrationChanged(SipRegState.FAILED, message.ifBlank { "Registration failed" })
                 }
                 else -> {
+                    isRegistering = false
                     isRegistered = false
                     onRegistrationChanged(SipRegState.IDLE, message)
                 }
@@ -116,7 +138,7 @@ class SipEngine(
             message: String
         ) {
             if (state == Call.State.IncomingReceived) {
-                if (trackedCall != null && trackedCall != call) {
+                if ((trackedCall != null && trackedCall != call) || outgoingAttempt != null) {
                     call.decline(Reason.Busy)
                     return
                 }
@@ -129,19 +151,16 @@ class SipEngine(
             if (state == Call.State.OutgoingInit && trackedCall == null) trackedCall = call
             // Ignore events from any other call, such as one rejected as busy
             if (trackedCall != call) return
+            if (state == Call.State.OutgoingRinging || state == Call.State.OutgoingEarlyMedia ||
+                state == Call.State.Connected || state == Call.State.StreamsRunning
+            ) {
+                outgoingAttempt?.remoteAlerted = true
+            }
             if (state == Call.State.StreamsRunning) {
+                if (speakerRequested) setSpeaker(true)
                 call.currentParams.usedAudioPayloadType?.let {
                     audioInfo = "codec: ${it.mimeType}/${it.clockRate} fmtp=${it.recvFmtp}"
                 }
-            }
-            if (state == Call.State.End || state == Call.State.Error) {
-                audioInfo += "\nended: $state ${call.errorInfo.phrase} after ${call.duration}s, last message: $message"
-                copyReport(call.errorInfo.protocolCode)
-            }
-            if (state == Call.State.End || state == Call.State.Error || state == Call.State.Released) {
-                trackedCall = null
-                audioManager.isSpeakerphoneOn = false
-                audioManager.mode = AudioManager.MODE_NORMAL
             }
             when (state) {
                 Call.State.OutgoingInit, Call.State.OutgoingProgress ->
@@ -153,21 +172,65 @@ class SipEngine(
                 Call.State.Paused ->
                     onCallStatusChanged("On hold", true, false)
                 Call.State.End, Call.State.Error -> {
-                    // Report the router's reason so a dropped call can be diagnosed
-                    val code = call.errorInfo.protocolCode
-                    android.util.Log.e("JioDialer", "call end $code $message warning=${call.errorInfo.warnings}")
+                    val error = call.errorInfo
+                    val code = error.protocolCode
+                    audioInfo += "\nended: $state ${error.phrase} after ${call.duration}s, last message: $message"
+                    val attempt = outgoingAttempt
+                    val invalidSdp = listOf(message, error.phrase, error.warnings).any {
+                        it.orEmpty().contains("invalid SDP", ignoreCase = true)
+                    }
+                    if (state == Call.State.Error && invalidSdp && attempt != null &&
+                        !attempt.remoteAlerted && attempt.retryCodecs.isNotEmpty() && isRegistered
+                    ) {
+                        attempt.retryAfterRelease = true
+                        onCallStatusChanged("Retrying SIP audio setup...", false, false)
+                        return
+                    }
+                    copyReport(code)
                     val label = if (state == Call.State.Error || code >= 300) {
                         "Call failed: $code $message"
                     } else {
                         "Call ended"
                     }
-                    onCallStatusChanged(label, false, true)
+                    finishCall(label)
                 }
-                Call.State.Released ->
-                    onCallStatusChanged("Call ended", false, true)
+                Call.State.Released -> {
+                    val attempt = outgoingAttempt
+                    trackedCall = null
+                    if (attempt == null || !attempt.retryAfterRelease) {
+                        finishCall("Call ended")
+                        return
+                    }
+
+                    val codecs = attempt.retryCodecs
+                    attempt.retryCodecs = emptySet()
+                    attempt.retryAfterRelease = false
+                    // Let Linphone release the rejected SIP dialog before creating another.
+                    mainHandler.post {
+                        if (outgoingAttempt !== attempt) return@post
+                        configureAudioCodecs(core, codecs)
+                        if (!isRegistered || !invite(attempt.number)) {
+                            finishCall("Call failed: could not retry SIP audio setup")
+                        }
+                    }
+                }
                 else -> Unit
             }
         }
+    }
+
+    private fun configureAudioCodecs(target: Core?, codecs: Set<String>) {
+        target?.audioPayloadTypes?.forEach { payload ->
+            payload.enable(payload.mimeType.uppercase() in codecs)
+        }
+    }
+
+    private fun finishCall(label: String) {
+        trackedCall = null
+        outgoingAttempt = null
+        configureAudioCodecs(core, preferredCodecs)
+        resetAudioRoute()
+        onCallStatusChanged(label, false, true)
     }
 
     private fun resetReport() {
@@ -209,12 +272,7 @@ class SipEngine(
             // Louder voice: what you hear, and what the other person hears
             created.playbackGainDb = 6f
             created.micGainDb = 5f
-            // Offer only the codecs a phone line normally uses. AMR exists only in the AMR build.
-            val wanted = setOf("AMR-WB", "AMR", "PCMA", "PCMU")
-            created.audioPayloadTypes.forEach { pt ->
-                pt.enable(pt.mimeType.uppercase() in wanted)
-                android.util.Log.i("JioDialer", "codec ${pt.mimeType}/${pt.clockRate} on=${pt.enabled()}")
-            }
+            configureAudioCodecs(created, preferredCodecs)
             core = created
         } catch (_: Throwable) {
             core = null
@@ -230,8 +288,8 @@ class SipEngine(
         }
 
         // Never re-register during a call, or again when nothing changed
-        if (trackedCall != null) return true
-        if (config == lastConfig && isRegistered) return true
+        if (trackedCall != null || outgoingAttempt != null) return true
+        if (config == lastConfig && (isRegistered || isRegistering)) return true
         lastConfig = config
 
         val id = config.uuid.trim().removePrefix("<").removeSuffix(">").removePrefix("urn:uuid:")
@@ -304,11 +362,16 @@ class SipEngine(
             accountParams.setRegisterEnabled(true)
 
             val account = c.createAccount(accountParams)
+            isRegistering = true
             c.addAccount(account)
             c.setDefaultAccount(account)
-            onRegistrationChanged(SipRegState.REGISTERING, "Registering over ${config.transport}...")
+            if (isRegistering) {
+                onRegistrationChanged(SipRegState.REGISTERING, "Registering over ${config.transport}...")
+            }
             true
         } catch (e: Exception) {
+            isRegistering = false
+            isRegistered = false
             onRegistrationChanged(SipRegState.FAILED, e.message ?: "SIP setup error")
             false
         }
@@ -316,15 +379,30 @@ class SipEngine(
 
     fun startCall(normalizedNumber: String): Boolean {
         val c = core ?: return false
+        if (trackedCall != null || outgoingAttempt != null) return false
+
+        val offered = c.audioPayloadTypes.filter { it.enabled() }.map { it.mimeType.uppercase() }.toSet()
+        val g711 = offered.intersect(setOf("PCMA", "PCMU"))
+        val retryCodecs = when {
+            g711.size < offered.size -> g711
+            g711.size > 1 -> setOf("PCMA")
+            else -> emptySet()
+        }
+        outgoingAttempt = OutgoingAttempt(normalizedNumber, retryCodecs = retryCodecs)
+        resetReport()
+        if (invite(normalizedNumber)) return true
+        outgoingAttempt = null
+        resetAudioRoute()
+        return false
+    }
+
+    private fun invite(number: String): Boolean {
+        val c = core ?: return false
         return try {
-            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-            resetReport()
-            // Clear any call left over from before, which would make the new one fail
-            trackedCall = null
-            c.terminateAllCalls()
-            core?.isMicEnabled = true
-            val remote = c.interpretUrl(normalizedNumber) ?: return false
+            val remote = c.interpretUrl(number) ?: return false
             val params = c.createCallParams(null) ?: return false
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            c.isMicEnabled = true
             params.isVideoEnabled = false
             params.mediaEncryption = MediaEncryption.None
             c.inviteAddressWithParams(remote, params) != null
@@ -348,9 +426,56 @@ class SipEngine(
         core?.setMicEnabled(!muted)
     }
 
-    fun setSpeaker(enabled: Boolean) {
+    @Suppress("DEPRECATION")
+    fun setSpeaker(enabled: Boolean): Boolean {
+        val c = core ?: return false
+        val call = trackedCall ?: return false
+        val current = call.outputAudioDevice
+        if (enabled && current?.type != AudioDevice.Type.Speaker && previousOutput == null) {
+            previousOutput = current
+        }
+
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-        audioManager.isSpeakerphoneOn = enabled
+        val target = if (enabled) {
+            c.audioDevices.firstOrNull { it.type == AudioDevice.Type.Speaker }
+        } else {
+            previousOutput ?: c.audioDevices.firstOrNull { it.type == AudioDevice.Type.Earpiece }
+        }
+        if (target != null && current?.type != target.type) call.outputAudioDevice = target
+
+        val platformApplied = if (Build.VERSION.SDK_INT >= 31) {
+            if (enabled) {
+                audioManager.availableCommunicationDevices
+                    .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                    ?.let(audioManager::setCommunicationDevice) == true
+            } else {
+                audioManager.clearCommunicationDevice()
+                true
+            }
+        } else {
+            audioManager.isSpeakerphoneOn = enabled
+            audioManager.isSpeakerphoneOn == enabled
+        }
+
+        val linphoneApplied = call.outputAudioDevice?.let {
+            (it.type == AudioDevice.Type.Speaker) == enabled
+        } ?: false
+        val applied = platformApplied || linphoneApplied
+        if (applied) speakerRequested = enabled
+        if (!enabled) previousOutput = null
+        return applied
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resetAudioRoute() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            audioManager.clearCommunicationDevice()
+        } else {
+            audioManager.isSpeakerphoneOn = false
+        }
+        audioManager.mode = AudioManager.MODE_NORMAL
+        speakerRequested = false
+        previousOutput = null
     }
 
     fun setHold(hold: Boolean) {
@@ -383,12 +508,20 @@ class SipEngine(
     }
 
     fun hangup() {
+        val retryPending = outgoingAttempt?.retryAfterRelease == true
+        outgoingAttempt = null
         runCatching {
-            val call = trackedCall ?: core?.getCurrentCall()
-            if (call?.state == Call.State.IncomingReceived) call.decline(Reason.Declined) else call?.terminate()
-            audioManager.isSpeakerphoneOn = false
-            audioManager.mode = AudioManager.MODE_NORMAL
+            val call = trackedCall
+            if (retryPending) {
+                trackedCall = null
+            } else if (call?.state == Call.State.IncomingReceived) {
+                call.decline(Reason.Declined)
+            } else {
+                call?.terminate()
+            }
         }
+        configureAudioCodecs(core, preferredCodecs)
+        resetAudioRoute()
     }
 
     fun destroy() {
