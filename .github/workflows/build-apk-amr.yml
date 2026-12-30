@@ -26,6 +26,7 @@ jobs:
           pip3 install pystache six --break-system-packages
 
       - name: Build Linphone SDK with AMR-NB and AMR-WB
+        shell: bash
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.1.12297006" > /dev/null || true
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006"
@@ -33,14 +34,24 @@ jobs:
           git clone --branch 5.4.130 --depth 1 --recurse-submodules --shallow-submodules \
             https://gitlab.linphone.org/BC/public/linphone-sdk.git "$RUNNER_TEMP/sdk"
           cd "$RUNNER_TEMP/sdk"
+          # The AMR source uses the old "register" keyword, which C++17 rejects by default
+          sed -i '/^project(OPENCOREAMR)/a add_compile_options(-Wno-register)' external/opencore-amr/CMakeLists.txt
+          grep -q 'add_compile_options(-Wno-register)' external/opencore-amr/CMakeLists.txt
           cmake --preset=android-sdk -B build \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DLINPHONESDK_ANDROID_ARCHS="arm64, armv7" \
             -DENABLE_VIDEO=OFF -DENABLE_DOC=OFF \
             -DENABLE_NON_FREE_FEATURES=ON \
-            -DENABLE_AMRNB=ON -DENABLE_AMRWB=ON \
-            -DCMAKE_CXX_FLAGS=-Wno-register
-          cmake --build build --parallel 2
+            -DENABLE_AMRNB=ON -DENABLE_AMRWB=ON
+          cmake --build build --parallel 2 2>&1 | tee "$RUNNER_TEMP/sdk-build.log"
+
+      - name: Save the build log if something failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-build-log
+          path: ${{ runner.temp }}/sdk-build.log
+          if-no-files-found: ignore
 
       - name: Copy AAR into the app
         run: |
