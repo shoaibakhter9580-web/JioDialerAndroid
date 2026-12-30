@@ -68,6 +68,46 @@ object PhoneFormat {
         return "$DEFAULT_COUNTRY_CODE$digits"
     }
 
+    fun cleanDialInput(raw: String): String {
+        val number = raw.trim().replaceFirst(Regex("^tel:", RegexOption.IGNORE_CASE), "")
+            .substringBefore(';')
+            .substringBefore(',')
+            .replace(Regex("(?i)\\s*(?:ext\\.?|x)\\s*\\d+\\s*$"), "")
+        val compact = buildString {
+            for (character in number) {
+                when {
+                    character.isDigit() -> append(character.digitToInt())
+                    character.isWhitespace() || character in "().-–‑" -> Unit
+                    character in "+*#" -> append(character)
+                    else -> return ""
+                }
+            }
+        }.replaceFirst(Regex("^00(?=[1-9])"), "+")
+        return compact.takeIf { Regex("^(\\+?[0-9]+|[*#][0-9*#]+)$").matches(it) }.orEmpty()
+    }
+
+    fun normalizeForDialing(raw: String): String? {
+        val input = cleanDialInput(raw).replaceFirst(Regex("^\\+910(?=[1-9][0-9]{9}$)"), "+91")
+        if (input.isEmpty()) return null
+        val normalized = when {
+            input.startsWith("+911800") || input.startsWith("+911860") -> input.drop(3)
+            input.startsWith("+") -> input
+            else -> normalizeIndianNumber(input)
+        }
+        return normalized.takeIf {
+            when {
+                it.startsWith("*") || it.startsWith("#") -> true
+                it.startsWith("+91") -> Regex("^\\+91[1-9][0-9]{9}$").matches(it)
+                it.startsWith("+") -> Regex("^\\+[1-9][0-9]{6,14}$").matches(it)
+                it.startsWith("1800") || it.startsWith("1860") -> it.length in 10..13
+                else -> it.length in 2..6
+            }
+        }
+    }
+
+    fun indianNationalDialNumber(normalized: String): String? =
+        if (Regex("^\\+91[1-9][0-9]{9}$").matches(normalized)) "0" + normalized.drop(3) else null
+
     fun formatDisplayNumber(raw: String?): String {
         val norm = normalizeIndianNumber(raw)
         if (norm.isEmpty()) return ""

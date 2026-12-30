@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import com.jiodialer.app.model.SipConfig
 import com.jiodialer.app.model.SipRegState
+import com.jiodialer.app.utils.PhoneFormat
 import org.linphone.core.Account
 import org.linphone.core.AudioDevice
 import org.linphone.core.Call
@@ -39,11 +40,14 @@ class SipEngine(
     private var core: Core? = null
     private var toneGenerator: ToneGenerator? = null
     private var trackedCall: Call? = null
+    private data class SipRetry(val destination: String, val codec: String? = null)
+
     private data class OutgoingAttempt(
         val number: String,
         val remainingCodecs: ArrayDeque<String>,
+        var destination: String = number,
         var remoteAlerted: Boolean = false,
-        var retryAfterRelease: String? = null
+        var retryAfterRelease: SipRetry? = null
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -180,30 +184,36 @@ class SipEngine(
                     val invalidSdp = listOf(message, error.phrase, error.warnings).any {
                         it.orEmpty().contains("invalid SDP", ignoreCase = true)
                     }
-                    // A generic 487 can be cancellation. Retry only a media rejection.
-                    if (state == Call.State.Error && (invalidSdp || code == 488) &&
-                        attempt != null && !attempt.remoteAlerted && isRegistered
-                    ) {
-                        val nextCodec = attempt.remainingCodecs.removeFirstOrNull()
-                        if (nextCodec != null) {
-                            attempt.retryAfterRelease = nextCodec
-                            onCallStatusChanged("Trying $nextCodec audio...", false, false)
+                    if (state == Call.State.Error && attempt != null && !attempt.remoteAlerted && isRegistered) {
+                        val retry = when {
+                            code == 484 -> PhoneFormat.indianNationalDialNumber(attempt.number)
+                                ?.takeIf { it != attempt.destination }?.let { SipRetry(it) }
+                            // A generic 487 can be cancellation. Retry only a media rejection.
+                            invalidSdp || code == 488 -> attempt.remainingCodecs.removeFirstOrNull()
+                                ?.let { SipRetry(attempt.destination, it) }
+                            else -> null
+                        }
+                        if (retry != null) {
+                            attempt.retryAfterRelease = retry
+                            val status = retry.codec?.let { "Trying $it audio..." }
+                                ?: "Trying the national number format..."
+                            onCallStatusChanged(status, false, false)
                             return
                         }
                     }
                     copyReport(code)
-                    val label = if (state == Call.State.Error || code >= 300) {
-                        "Call failed: $code $message"
-                    } else {
-                        "Call ended"
+                    val label = when {
+                        code == 484 -> "Call failed: address incomplete. Check the full number and STD code."
+                        state == Call.State.Error || code >= 300 -> "Call failed: $code $message"
+                        else -> "Call ended"
                     }
                     finishCall(label)
                 }
                 Call.State.Released -> {
                     val attempt = outgoingAttempt
                     trackedCall = null
-                    val codec = attempt?.retryAfterRelease
-                    if (attempt == null || codec == null) {
+                    val retry = attempt?.retryAfterRelease
+                    if (attempt == null || retry == null) {
                         finishCall("Call ended")
                         return
                     }
@@ -212,8 +222,9 @@ class SipEngine(
                     mainHandler.post {
                         if (outgoingAttempt !== attempt) return@post
                         attempt.retryAfterRelease = null
-                        configureAudioCodecs(core, listOf(codec))
-                        val started = isRegistered && invite(attempt.number)
+                        attempt.destination = retry.destination
+                        retry.codec?.let { configureAudioCodecs(core, listOf(it)) }
+                        val started = isRegistered && invite(retry.destination)
                         if (!started && outgoingAttempt === attempt && attempt.retryAfterRelease == null) {
                             finishCall("Call failed: could not retry SIP audio setup")
                         }
@@ -408,7 +419,7 @@ class SipEngine(
     private fun invite(number: String): Boolean {
         val c = core ?: return false
         return try {
-            val remote = c.interpretUrl(number) ?: return false
+            val remote = c.interpretUrl(number, false) ?: return false
             val params = c.createCallParams(null) ?: return false
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
             c.isMicEnabled = true
