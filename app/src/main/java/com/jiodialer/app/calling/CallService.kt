@@ -39,7 +39,7 @@ import kotlinx.coroutines.launch
 class CallService : Service() {
     private val scope = MainScope()
     private var ringtone: Ringtone? = null
-    private var oldRingVolume: Int? = null
+    private var silencedCallId: String? = null
     private var volumeKeys: MediaSession? = null
     private var wifiBinding: ConnectivityManager.NetworkCallback? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -62,14 +62,24 @@ class CallService : Service() {
 
         keepOnWifi()
         CallCenter.registerSaved()
-        silence = { stopRinging() }
+        silence = {
+            silencedCallId = CallCenter.callManager.activeCall.value?.id
+            stopRinging()
+        }
 
         scope.launch {
             CallCenter.callManager.activeCall
-                .distinctUntilChangedBy { Triple(it?.phone, it?.isRinging, it?.isConnected) }
+                .distinctUntilChangedBy { call ->
+                    call?.let { listOf(it.id, it.isRinging, it.isConnected, it.isOnHold) }
+                }
                 .collect { call ->
+                    IncomingConnectionService.sync(this@CallService, call)
                     foreground(call)
-                    if (call?.isRinging == true) startRinging() else stopRinging()
+                    if (call?.isRinging == true && call.id != silencedCallId) {
+                        startRinging()
+                    } else {
+                        stopRinging()
+                    }
                 }
         }
     }
@@ -87,6 +97,7 @@ class CallService : Service() {
 
     override fun onDestroy() {
         silence = null
+        IncomingConnectionService.sync(this, null)
         val connectivity = getSystemService(ConnectivityManager::class.java)
         wifiBinding?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
         runCatching { connectivity.bindProcessToNetwork(null) }
@@ -229,11 +240,6 @@ class CallService : Service() {
         val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (audio.ringerMode == AudioManager.RINGER_MODE_SILENT) return
         if (audio.ringerMode == AudioManager.RINGER_MODE_NORMAL) {
-            // Ring at full volume, then put the person's setting back
-            runCatching {
-                if (oldRingVolume == null) oldRingVolume = audio.getStreamVolume(AudioManager.STREAM_RING)
-                audio.setStreamVolume(AudioManager.STREAM_RING, audio.getStreamMaxVolume(AudioManager.STREAM_RING), 0)
-            }
             val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
             ringtone = RingtoneManager.getRingtone(this, uri)?.apply {
                 audioAttributes = AudioAttributes.Builder()
@@ -257,7 +263,11 @@ class CallService : Service() {
             )
             setPlaybackToRemote(object : VolumeProvider(VolumeProvider.VOLUME_CONTROL_RELATIVE, 100, 50) {
                 override fun onAdjustVolume(direction: Int) {
-                    if (direction != 0) stopRinging()
+                    if (direction != 0) silence?.invoke()
+                }
+
+                override fun onSetVolumeTo(volume: Int) {
+                    silence?.invoke()
                 }
             })
             isActive = true
@@ -269,11 +279,6 @@ class CallService : Service() {
         volumeKeys = null
         ringtone?.stop()
         ringtone = null
-        oldRingVolume?.let { volume ->
-            val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            runCatching { audio.setStreamVolume(AudioManager.STREAM_RING, volume, 0) }
-        }
-        oldRingVolume = null
         @Suppress("DEPRECATION")
         (getSystemService(Context.VIBRATOR_SERVICE) as Vibrator).cancel()
     }

@@ -171,6 +171,7 @@ fun CallOverlayScreen(
                     icon = if (call.isOnHold) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                     label = if (call.isOnHold) "Resume" else "Hold",
                     active = call.isOnHold,
+                    enabled = call.isConnected && !call.isHoldChanging,
                     onClick = onToggleHold
                 )
             }
@@ -244,11 +245,12 @@ private fun CallControlCircle(
     icon: ImageVector,
     label: String,
     active: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.clickable { onClick() }
+        modifier = Modifier.clickable(enabled = enabled, onClick = onClick)
     ) {
         Box(
             modifier = Modifier

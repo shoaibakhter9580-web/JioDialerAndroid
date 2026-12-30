@@ -54,6 +54,15 @@
             android:exported="false"
             android:foregroundServiceType="phoneCall|microphone" />
 
+        <service
+            android:name=".calling.IncomingConnectionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE">
+            <intent-filter>
+                <action android:name="android.telecom.ConnectionService" />
+            </intent-filter>
+        </service>
+
         <receiver android:name=".calling.BootReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

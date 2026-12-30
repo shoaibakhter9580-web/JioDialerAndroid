@@ -87,5 +87,7 @@ data class ActiveCallState(
     val isOnHold: Boolean = false,
     val durationSeconds: Int = 0,
     val isIncoming: Boolean = false,
-    val isRinging: Boolean = false
+    val isRinging: Boolean = false,
+    val isHoldChanging: Boolean = false,
+    val id: String = java.util.UUID.randomUUID().toString()
 )

@@ -9,6 +9,7 @@ import android.media.ToneGenerator
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import com.jiodialer.app.model.SipConfig
 import com.jiodialer.app.model.SipRegState
 import com.jiodialer.app.utils.PhoneFormat
@@ -53,6 +54,8 @@ class SipEngine(
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var earliestIncomingAnswer = 0L
+    private var pendingAnswer: Runnable? = null
     private val amrCodecs = listOf("AMR-WB", "AMR")
     private val preferredCodecs = amrCodecs + listOf("PCMA", "PCMU")
     private val isJioAccount: Boolean
@@ -153,6 +156,10 @@ class SipEngine(
                 }
                 trackedCall = call
                 resetReport()
+                // Send SIP 180 before exposing Answer. Keep an instant tap queued while
+                // the gateway establishes the early dialog.
+                earliestIncomingAnswer = SystemClock.elapsedRealtime() + 2_000L
+                call.notifyRinging()
                 val address = call.remoteAddress
                 onIncomingCall(address.username ?: "", address.displayName ?: "")
                 return
@@ -180,6 +187,10 @@ class SipEngine(
                     onCallStatusChanged("Connected", true, false)
                 Call.State.Paused ->
                     onCallStatusChanged("On hold", true, false)
+                Call.State.Pausing ->
+                    onCallStatusChanged("Holding...", true, false)
+                Call.State.Resuming ->
+                    onCallStatusChanged("Resuming...", true, false)
                 Call.State.End, Call.State.Error -> {
                     val error = call.errorInfo
                     val code = error.protocolCode
@@ -251,6 +262,7 @@ class SipEngine(
     }
 
     private fun finishCall(label: String) {
+        cancelPendingAnswer()
         trackedCall = null
         outgoingAttempt = null
         configureAudioCodecs(core, preferredCodecs)
@@ -275,6 +287,8 @@ class SipEngine(
             startLogCapture()
             val created = factory.createCore(null, null, appContext)
             created.setUserAgent("JioJoin", "1.0")
+            created.setAutoSendRingingEnabled(false)
+            created.setIncTimeout(35)
             created.setMediaEncryption(MediaEncryption.None)
             // Required for local JioFiber / AirFiber ONT self-signed TLS certificates on port 5068
             created.verifyServerCertificates(false)
@@ -449,14 +463,33 @@ class SipEngine(
         }
     }
 
-    fun answer(): Boolean {
+    fun answer(onFailure: () -> Unit): Boolean {
         val call = trackedCall ?: return false
+        if (pendingAnswer != null) return true
+        val delay = earliestIncomingAnswer - SystemClock.elapsedRealtime()
+        if (delay <= 0) return acceptIncoming(call)
+
+        val task = Runnable {
+            pendingAnswer = null
+            if (trackedCall == call && !acceptIncoming(call)) onFailure()
+        }
+        pendingAnswer = task
+        mainHandler.postDelayed(task, delay)
+        return true
+    }
+
+    private fun cancelPendingAnswer() {
+        pendingAnswer?.let { mainHandler.removeCallbacks(it) }
+        pendingAnswer = null
+    }
+
+    private fun acceptIncoming(call: Call): Boolean {
         val c = core ?: return false
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         c.isMicEnabled = true
         val params = c.createCallParams(call) ?: return false
         configureVoiceParams(params)
-        return call.acceptWithParams(params) == 0
+        return runCatching { call.acceptWithParams(params) == 0 }.getOrDefault(false)
     }
 
     private fun configureVoiceParams(params: CallParams) {
@@ -474,6 +507,7 @@ class SipEngine(
         if (call.state != Call.State.IncomingReceived && call.state != Call.State.IncomingEarlyMedia) {
             return false
         }
+        cancelPendingAnswer()
         return runCatching { call.decline(Reason.Busy) == 0 }.getOrDefault(false)
     }
 
@@ -533,9 +567,12 @@ class SipEngine(
         previousOutput = null
     }
 
-    fun setHold(hold: Boolean) {
-        val call = core?.getCurrentCall() ?: return
-        if (hold) call.pause() else call.resume()
+    fun setHold(hold: Boolean): Boolean {
+        val call = trackedCall ?: return false
+        // Linphone may clear its current-call pointer while this dialog is paused.
+        return runCatching {
+            if (hold) call.pause() == 0 else call.resume() == 0
+        }.getOrDefault(false)
     }
 
     fun sendDtmf(digit: Char) {
@@ -563,6 +600,7 @@ class SipEngine(
     }
 
     fun hangup() {
+        cancelPendingAnswer()
         val retryPending = outgoingAttempt?.retryAfterRelease != null
         outgoingAttempt = null
         runCatching {

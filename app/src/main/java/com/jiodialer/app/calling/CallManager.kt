@@ -46,7 +46,23 @@ class CallManager(
             return
         }
         val current = _activeCall.value ?: return
-        _activeCall.value = current.copy(statusText = statusLabel, isConnected = connected, isRinging = current.isRinging && !connected)
+        val held = when (statusLabel) {
+            "On hold" -> true
+            "Connected" -> false
+            else -> current.isOnHold
+        }
+        val changing = when (statusLabel) {
+            "Holding...", "Resuming..." -> true
+            "On hold", "Connected" -> false
+            else -> current.isHoldChanging
+        }
+        _activeCall.value = current.copy(
+            statusText = statusLabel,
+            isConnected = connected,
+            isRinging = current.isRinging && !connected,
+            isOnHold = held,
+            isHoldChanging = changing
+        )
         if (connected && timerJob == null) {
             startTimer()
         }
@@ -68,11 +84,15 @@ class CallManager(
     fun answer() {
         val cur = _activeCall.value ?: return
         if (!cur.isRinging) return
-        if (sipEngine.answer()) {
-            _activeCall.value = cur.copy(isRinging = false, statusText = "Connecting...")
-        } else {
-            onToast("Could not answer the call")
+        _activeCall.value = cur.copy(isRinging = false, statusText = "Connecting...")
+        val restoreRinging = {
+            val current = _activeCall.value
+            if (current?.id == cur.id && !current.isConnected) {
+                _activeCall.value = current.copy(isRinging = true, statusText = "Incoming call...")
+                onToast("Could not answer the call")
+            }
         }
+        if (!sipEngine.answer(restoreRinging)) restoreRinging()
     }
 
     private fun finish() {
@@ -160,12 +180,18 @@ class CallManager(
 
     fun toggleHold() {
         val cur = _activeCall.value ?: return
+        if (!cur.isConnected || cur.isHoldChanging) return
         val next = !cur.isOnHold
-        sipEngine.setHold(next)
         _activeCall.value = cur.copy(
-            isOnHold = next,
-            statusText = if (next) "On hold" else PhoneFormat.formatDuration(cur.durationSeconds)
+            isHoldChanging = true,
+            statusText = if (next) "Holding..." else "Resuming..."
         )
+        if (!sipEngine.setHold(next)) {
+            _activeCall.value?.takeIf { it.id == cur.id }?.let {
+                _activeCall.value = it.copy(isHoldChanging = false, statusText = cur.statusText)
+            }
+            onToast(if (next) "Could not hold the call" else "Could not resume the call")
+        }
     }
 
     fun sendDtmf(digit: Char) {
@@ -199,7 +225,7 @@ class CallManager(
                 delay(1000L)
                 secs++
                 val cur = _activeCall.value ?: break
-                if (!cur.isOnHold) {
+                if (!cur.isOnHold && !cur.isHoldChanging) {
                     _activeCall.value = cur.copy(
                         durationSeconds = secs,
                         statusText = PhoneFormat.formatDuration(secs)
