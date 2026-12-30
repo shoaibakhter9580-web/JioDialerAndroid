@@ -15,9 +15,11 @@ import com.jiodialer.app.utils.PhoneFormat
 import org.linphone.core.Account
 import org.linphone.core.AudioDevice
 import org.linphone.core.Call
+import org.linphone.core.CallParams
 import org.linphone.core.CallStats
 import org.linphone.core.LogLevel
 import org.linphone.core.StreamType
+import org.linphone.core.SupportLevel
 import org.linphone.core.Core
 import org.linphone.core.CoreListenerStub
 import org.linphone.core.Factory
@@ -51,7 +53,10 @@ class SipEngine(
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val preferredCodecs = listOf("AMR-WB", "AMR", "PCMA", "PCMU")
+    private val amrCodecs = listOf("AMR-WB", "AMR")
+    private val preferredCodecs = amrCodecs + listOf("PCMA", "PCMU")
+    private val isJioAccount: Boolean
+        get() = lastConfig?.sipServer?.trim()?.endsWith(".ims.jio.com", ignoreCase = true) == true
     private var outgoingAttempt: OutgoingAttempt? = null
     private var lastConfig: SipConfig? = null
     private var isRegistering = false
@@ -74,7 +79,7 @@ class SipEngine(
     private fun startLogCapture() {
         if (loggingStarted) return
         loggingStarted = true
-        val keys = Regex("^(SIP/2.0|INVITE |Warning:|BYE |ACK |CANCEL |Contact:|Reason:|Record-Route:|c=|m=audio|a=candidate|a=rtpmap|a=fmtp|a=sendrecv|a=sendonly|a=recvonly|a=inactive)|octet|AMR|msaaudio|AAudio|[Nn]o RTP")
+        val keys = Regex("^(SIP/2.0|INVITE |Warning:|BYE |ACK |PRACK |UPDATE |CANCEL |CSeq:|Require:|Supported:|RSeq:|RAck:|Content-Type:|Contact:|Reason:|Record-Route:|c=|m=audio|a=candidate|a=rtpmap|a=fmtp|a=ptime|a=maxptime|a=rtcp-mux|a=group:|a=sendrecv|a=sendonly|a=recvonly|a=inactive)|octet|AMR|msaaudio|AAudio|[Nn]o RTP")
         val logging = Factory.instance().loggingService
         logging.setLogLevel(LogLevel.Message)
         logging.addListener { _, _, _, message ->
@@ -204,6 +209,10 @@ class SipEngine(
                     copyReport(code)
                     val label = when {
                         code == 484 -> "Call failed: address incomplete. Check the full number and STD code."
+                        attempt != null && code in listOf(486, 600) -> "Call failed: the person is busy"
+                        attempt != null && code == 480 -> "Call failed: the person is temporarily unavailable"
+                        attempt != null && code == 603 -> "Call failed: the person declined the call"
+                        attempt == null && code == 486 -> "Call ended"
                         state == Call.State.Error || code >= 300 -> "Call failed: $code $message"
                         else -> "Call ended"
                     }
@@ -360,6 +369,13 @@ class SipEngine(
             c.addAuthInfo(authInfo)
 
             val accountParams = c.createAccountParams()
+            if (isJioAccount) {
+                // Jio can deliver the audio answer in a reliable 183, before the final 200 OK.
+                c.setTag100RelSupportLevel(SupportLevel.Optional)
+                c.setDownloadPtime(20)
+                c.setUploadPtime(20)
+                accountParams.setRtpBundleEnabled(false)
+            }
             val identity = factory.createAddress("sip:$cleanUser@$domain")
             val proxyAddr = factory.createAddress("sip:$proxyRaw")
             proxyAddr?.setTransport(transportType)
@@ -402,16 +418,19 @@ class SipEngine(
         if (trackedCall != null || outgoingAttempt != null) return false
 
         val enabled = c.audioPayloadTypes.filter { it.enabled() }.map { it.mimeType.uppercase() }.toSet()
-        val offered = preferredCodecs.filter { it in enabled }
-        if (offered.isEmpty()) return false
+        val available = preferredCodecs.filter { it in enabled }
+        if (available.isEmpty()) return false
 
-        // A single-codec offer is only different when the first offer had several codecs.
-        val fallbacks = if (offered.size > 1) offered else emptyList()
+        val availableAmr = amrCodecs.filter { it in enabled }
+        val firstOffer = if (isJioAccount && availableAmr.isNotEmpty()) availableAmr else available
+        val fallbacks = available.filter { listOf(it) != firstOffer }
         val attempt = OutgoingAttempt(normalizedNumber, ArrayDeque(fallbacks))
         outgoingAttempt = attempt
         resetReport()
+        configureAudioCodecs(c, firstOffer)
         if (invite(normalizedNumber) || attempt.retryAfterRelease != null) return true
         outgoingAttempt = null
+        configureAudioCodecs(c, preferredCodecs)
         resetAudioRoute()
         return false
     }
@@ -423,8 +442,7 @@ class SipEngine(
             val params = c.createCallParams(null) ?: return false
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
             c.isMicEnabled = true
-            params.isVideoEnabled = false
-            params.mediaEncryption = MediaEncryption.None
+            configureVoiceParams(params)
             c.inviteAddressWithParams(remote, params) != null
         } catch (_: Exception) {
             false
@@ -437,9 +455,26 @@ class SipEngine(
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         c.isMicEnabled = true
         val params = c.createCallParams(call) ?: return false
+        configureVoiceParams(params)
+        return call.acceptWithParams(params) == 0
+    }
+
+    private fun configureVoiceParams(params: CallParams) {
         params.isVideoEnabled = false
         params.mediaEncryption = MediaEncryption.None
-        return call.acceptWithParams(params) == 0
+        if (isJioAccount) {
+            // Keep the audio offer on plain RTP/AVP, as used by the Jio voice gateway.
+            params.setAvpfEnabled(false)
+            params.setCapabilityNegotiationsEnabled(false)
+        }
+    }
+
+    fun declineIncoming(): Boolean {
+        val call = trackedCall ?: return false
+        if (call.state != Call.State.IncomingReceived && call.state != Call.State.IncomingEarlyMedia) {
+            return false
+        }
+        return runCatching { call.decline(Reason.Busy) == 0 }.getOrDefault(false)
     }
 
     fun setMuted(muted: Boolean) {
@@ -534,8 +569,8 @@ class SipEngine(
             val call = trackedCall
             if (retryPending) {
                 trackedCall = null
-            } else if (call?.state == Call.State.IncomingReceived) {
-                call.decline(Reason.Declined)
+            } else if (call?.state == Call.State.IncomingReceived || call?.state == Call.State.IncomingEarlyMedia) {
+                declineIncoming()
             } else {
                 call?.terminate()
             }

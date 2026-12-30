@@ -172,7 +172,21 @@ class CallManager(
         sipEngine.sendDtmf(digit)
     }
 
+    fun declineIncoming() {
+        if (_activeCall.value?.isRinging != true) return
+        if (sipEngine.declineIncoming()) {
+            finish()
+        } else {
+            onToast("Could not decline the incoming call")
+        }
+    }
+
     fun endCall() {
+        val call = _activeCall.value ?: return
+        if (call.isRinging) {
+            declineIncoming()
+            return
+        }
         sipEngine.hangup()
         finish()
     }

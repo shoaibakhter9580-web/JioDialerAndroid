@@ -75,7 +75,13 @@ class CallService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_DECLINE) CallCenter.callManager.endCall()
+        when (intent?.action) {
+            ACTION_DECLINE -> CallCenter.callManager.declineIncoming()
+            ACTION_HANG_UP -> {
+                val calls = CallCenter.callManager
+                if (calls.activeCall.value?.isRinging == false) calls.endCall()
+            }
+        }
         return START_STICKY
     }
 
@@ -202,7 +208,7 @@ class CallService : Service() {
         } else if (ongoing) {
             // Call style shows the running-call timer in the status bar; tapping it opens the app
             val hangUp = PendingIntent.getService(
-                this, 4, Intent(this, CallService::class.java).setAction(ACTION_DECLINE), flags
+                this, 4, Intent(this, CallService::class.java).setAction(ACTION_HANG_UP), flags
             )
             builder.setCategory(Notification.CATEGORY_CALL)
             if (connectedAt != 0L) {
@@ -274,7 +280,8 @@ class CallService : Service() {
 
     companion object {
         const val ACTION_ANSWER = "com.jiodialer.app.ANSWER"
-        const val ACTION_DECLINE = "com.jiodialer.app.DECLINE"
+        private const val ACTION_DECLINE = "com.jiodialer.app.DECLINE"
+        private const val ACTION_HANG_UP = "com.jiodialer.app.HANG_UP"
         private const val CHANNEL_STATUS = "status"
         private const val CHANNEL_INCOMING = "incoming"
         private const val CHANNEL_ONGOING = "ongoing"
