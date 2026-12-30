@@ -118,7 +118,7 @@ class CallManager(
         }
 
         val finalName = displayName.ifBlank { PhoneFormat.formatDisplayNumber(normalized) }
-        if (_activeCall.value != null) return
+        if (_activeCall.value != null || sipEngine.isPreparingIncomingCall) return
         onCallLogged(finalName, normalized, contactId, CallDirection.OUTGOING)
 
         val useSip = when (sipConfig.callMode) {

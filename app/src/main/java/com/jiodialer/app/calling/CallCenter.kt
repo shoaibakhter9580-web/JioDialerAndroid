@@ -53,6 +53,10 @@ object CallCenter {
             }
             callManager.handleIncoming(number, contact?.name ?: name)
         }
+        sipEngine.onMissedDuringSetup = { number, name ->
+            val phone = PhoneFormat.normalizeIndianNumber(number).ifBlank { number }
+            log(name.ifBlank { PhoneFormat.formatDisplayNumber(phone) }, phone, null, CallDirection.MISSED)
+        }
         sipEngine.onReport = { CallService.showReport(app, it) }
         sipEngine.initialize()
     }

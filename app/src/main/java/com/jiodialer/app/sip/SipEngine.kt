@@ -54,8 +54,26 @@ class SipEngine(
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var earliestIncomingAnswer = 0L
+    private data class IncomingSetup(
+        val call: Call,
+        val id: String?,
+        val holdUntil: Long,
+        val fallbackAt: Long,
+        val reliableRinging: Boolean,
+        val requiresPreconditions: Boolean,
+        val previousSupport: SupportLevel,
+        var acknowledged: Boolean = false,
+        var earlyUpdateReceived: Boolean = false,
+        var lastProgress: Long = 0L,
+        var presented: Boolean = false
+    )
+
+    private var incomingSetup: IncomingSetup? = null
+    private var ringPresentation: Runnable? = null
+    private var ringTimeout: Runnable? = null
     private var pendingAnswer: Runnable? = null
+    val isPreparingIncomingCall: Boolean
+        get() = incomingSetup?.presented == false
     private val amrCodecs = listOf("AMR-WB", "AMR")
     private val preferredCodecs = amrCodecs + listOf("PCMA", "PCMU")
     private val isJioAccount: Boolean
@@ -68,6 +86,7 @@ class SipEngine(
 
     var onReport: (String) -> Unit = {}
     var onIncomingCall: (number: String, name: String) -> Unit = { _, _ -> }
+    var onMissedDuringSetup: (number: String, name: String) -> Unit = { _, _ -> }
 
     var isRegistered: Boolean = false
         private set
@@ -77,6 +96,9 @@ class SipEngine(
     private var maxUp = 0f
     private val logLines = ArrayDeque<String>()
     private var loggingStarted = false
+    private val prackRequest = Regex("(?m)^[ \\t]*PRACK[ \\t]+\\S+[ \\t]+SIP/2\\.0[ \\t]*\\r?$")
+    private val sipCallId = Regex("(?im)^[ \\t]*(?:Call-ID|i):[ \\t]*([^\\s]+)")
+    private val rackInvite = Regex("(?im)^[ \\t]*RAck:[ \\t]*1[ \\t]+[0-9]+[ \\t]+INVITE[ \\t]*\\r?$")
 
     /** Keeps the SIP and media lines of Linphone's log, without passwords, for a call report. */
     private fun startLogCapture() {
@@ -86,6 +108,18 @@ class SipEngine(
         val logging = Factory.instance().loggingService
         logging.setLogLevel(LogLevel.Message)
         logging.addListener { _, _, _, message ->
+            if (prackRequest.containsMatchIn(message)) {
+                val id = sipCallId.find(message)?.groupValues?.get(1)
+                if (id != null && rackInvite.containsMatchIn(message)) {
+                    mainHandler.post {
+                        incomingSetup?.takeIf { it.id == id && !it.acknowledged }?.let {
+                            it.acknowledged = true
+                            it.lastProgress = SystemClock.elapsedRealtime()
+                            scheduleRinging(it)
+                        }
+                    }
+                }
+            }
             message.lineSequence().map { it.trim() }.filter { keys.containsMatchIn(it) }.forEach { line ->
                 synchronized(logLines) {
                     logLines.addLast(line.take(200))
@@ -97,7 +131,11 @@ class SipEngine(
 
     private fun copyReport(code: Int) {
         val lines = synchronized(logLines) { logLines.joinToString("\n") }
-        val report = "code=$code\n$audioInfo\nmax received=${maxDown} kbit/s, max sent=${maxUp} kbit/s\n$lines"
+        val incoming = incomingSetup?.let {
+            "\nringing presented=" + it.presented + ", PRACK received=" + it.acknowledged +
+                ", early UPDATE=" + it.earlyUpdateReceived
+        }.orEmpty()
+        val report = "code=$code\n$audioInfo$incoming\nmax received=${maxDown} kbit/s, max sent=${maxUp} kbit/s\n$lines"
         runCatching {
             val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             clipboard.setPrimaryClip(ClipData.newPlainText("call report", report))
@@ -154,19 +192,22 @@ class SipEngine(
                     call.decline(Reason.Busy)
                     return
                 }
+                if (trackedCall == call) return
                 trackedCall = call
                 resetReport()
-                // Send SIP 180 before exposing Answer. Keep an instant tap queued while
-                // the gateway establishes the early dialog.
-                earliestIncomingAnswer = SystemClock.elapsedRealtime() + 2_000L
-                call.notifyRinging()
-                val address = call.remoteAddress
-                onIncomingCall(address.username ?: "", address.displayName ?: "")
+                beginIncomingSetup(core, call)
                 return
             }
             if (state == Call.State.OutgoingInit && trackedCall == null) trackedCall = call
             // Ignore events from any other call, such as one rejected as busy
             if (trackedCall != call) return
+            if (state == Call.State.EarlyUpdatedByRemote) {
+                incomingSetup?.let {
+                    it.earlyUpdateReceived = true
+                    it.lastProgress = SystemClock.elapsedRealtime()
+                    scheduleRinging(it)
+                }
+            }
             if (state == Call.State.OutgoingRinging || state == Call.State.OutgoingEarlyMedia ||
                 state == Call.State.Connected || state == Call.State.StreamsRunning
             ) {
@@ -263,6 +304,18 @@ class SipEngine(
 
     private fun finishCall(label: String) {
         cancelPendingAnswer()
+        ringPresentation?.let { mainHandler.removeCallbacks(it) }
+        ringTimeout?.let { mainHandler.removeCallbacks(it) }
+        ringPresentation = null
+        ringTimeout = null
+        incomingSetup?.let {
+            core?.setTag100RelSupportLevel(it.previousSupport)
+            if (!it.presented) {
+                val address = it.call.remoteAddress
+                onMissedDuringSetup(address.username.orEmpty(), address.displayName.orEmpty())
+            }
+        }
+        incomingSetup = null
         trackedCall = null
         outgoingAttempt = null
         configureAudioCodecs(core, preferredCodecs)
@@ -288,7 +341,7 @@ class SipEngine(
             val created = factory.createCore(null, null, appContext)
             created.setUserAgent("JioJoin", "1.0")
             created.setAutoSendRingingEnabled(false)
-            created.setIncTimeout(35)
+            created.setIncTimeout(45) // Safety limit includes the pre-ringing setup window.
             created.setMediaEncryption(MediaEncryption.None)
             // Required for local JioFiber / AirFiber ONT self-signed TLS certificates on port 5068
             created.verifyServerCertificates(false)
@@ -463,18 +516,89 @@ class SipEngine(
         }
     }
 
-    fun answer(onFailure: () -> Unit): Boolean {
-        val call = trackedCall ?: return false
-        if (pendingAnswer != null) return true
-        val delay = earliestIncomingAnswer - SystemClock.elapsedRealtime()
-        if (delay <= 0) return acceptIncoming(call)
+    private fun beginIncomingSetup(core: Core, call: Call) {
+        val now = SystemClock.elapsedRealtime()
+        val remote = call.remoteParams
+        val required = remote?.getCustomHeader("Require").orEmpty()
+            .split(',').map { it.trim().lowercase() }
+        val supported = remote?.getCustomHeader("Supported").orEmpty()
+            .split(',').map { it.trim().lowercase() }
+        val reliable = "100rel" in required || (isJioAccount && "100rel" in supported)
+        val setup = IncomingSetup(
+            call, call.callLog.callId,
+            holdUntil = now + if (isJioAccount) 2_000L else 0L,
+            fallbackAt = now + if (isJioAccount) 6_000L else 1_000L,
+            reliableRinging = reliable,
+            requiresPreconditions = "precondition" in required,
+            previousSupport = core.tag100RelSupportLevel
+        )
+        incomingSetup = setup
+        if (reliable) core.setTag100RelSupportLevel(SupportLevel.Mandatory)
+        call.notifyRinging()
+        scheduleRinging(setup)
+    }
 
-        val task = Runnable {
-            pendingAnswer = null
-            if (trackedCall == call && !acceptIncoming(call)) onFailure()
+    private fun scheduleRinging(setup: IncomingSetup) {
+        if (incomingSetup !== setup || setup.presented) return
+        ringPresentation?.let { mainHandler.removeCallbacks(it) }
+        val confirmed = (!setup.reliableRinging || setup.acknowledged) &&
+            (!setup.requiresPreconditions || setup.earlyUpdateReceived)
+        val ready = if (confirmed && (setup.reliableRinging || setup.earlyUpdateReceived)) {
+            setup.holdUntil
+        } else {
+            setup.fallbackAt
+        }
+        val quietUntil = maxOf(ready, setup.lastProgress + 450L)
+        val show = Runnable {
+            if (incomingSetup !== setup || trackedCall != setup.call) return@Runnable
+            if (setup.call.state == Call.State.EarlyUpdatedByRemote || setup.call.state == Call.State.EarlyUpdating) {
+                setup.lastProgress = SystemClock.elapsedRealtime()
+                scheduleRinging(setup)
+                return@Runnable
+            }
+            if (!isIncomingAnswerable(setup.call)) return@Runnable
+            setup.presented = true
+            val timeout = Runnable {
+                if (incomingSetup === setup && isIncomingAnswerable(setup.call)) {
+                    setup.call.decline(Reason.NotAnswered)
+                }
+            }
+            ringTimeout = timeout
+            mainHandler.postDelayed(timeout, 35_000L)
+            val address = setup.call.remoteAddress
+            onIncomingCall(address.username ?: "", address.displayName ?: "")
+        }
+        ringPresentation = show
+        mainHandler.postDelayed(show, (quietUntil - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+    }
+
+    private fun isIncomingAnswerable(call: Call): Boolean =
+        call.state == Call.State.IncomingReceived || call.state == Call.State.IncomingEarlyMedia
+
+    fun answer(onFailure: () -> Unit): Boolean {
+        val setup = incomingSetup?.takeIf { it.presented } ?: return false
+        if (pendingAnswer != null) return true
+
+        // Answer after a pending early UPDATE has been processed. Liblinphone can
+        // otherwise use that transaction instead of the incoming INVITE.
+        val deadline = SystemClock.elapsedRealtime() + 3_000L
+        val task = object : Runnable {
+            override fun run() {
+                if (incomingSetup !== setup || trackedCall != setup.call) {
+                    pendingAnswer = null
+                    return
+                }
+                val now = SystemClock.elapsedRealtime()
+                if (now < deadline && (!isIncomingAnswerable(setup.call) || now < setup.lastProgress + 450L)) {
+                    mainHandler.postDelayed(this, 150L)
+                    return
+                }
+                pendingAnswer = null
+                if (!isIncomingAnswerable(setup.call) || !acceptIncoming(setup.call)) onFailure()
+            }
         }
         pendingAnswer = task
-        mainHandler.postDelayed(task, delay)
+        mainHandler.post(task)
         return true
     }
 
@@ -489,7 +613,12 @@ class SipEngine(
         c.isMicEnabled = true
         val params = c.createCallParams(call) ?: return false
         configureVoiceParams(params)
-        return runCatching { call.acceptWithParams(params) == 0 }.getOrDefault(false)
+        val accepted = runCatching { call.acceptWithParams(params) == 0 }.getOrDefault(false)
+        if (accepted) {
+            ringTimeout?.let { mainHandler.removeCallbacks(it) }
+            ringTimeout = null
+        }
+        return accepted
     }
 
     private fun configureVoiceParams(params: CallParams) {
