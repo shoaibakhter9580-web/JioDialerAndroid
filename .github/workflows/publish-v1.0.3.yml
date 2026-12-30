@@ -1,0 +1,68 @@
+name: Publish JioDialerAndroid v1.0.3
+
+on:
+  push:
+    branches: [release/publish-v1.0.3]
+    paths: ['.github/workflows/publish-v1.0.3.yml']
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_COMMIT: '718a44748bdfde6d31407bcbc10fe1dfefb14d36'
+      TAG: 'v1.0.3'
+      APK_NAME: 'JioDialerAndroid-v1.0.3-AMR.apk'
+    steps:
+      - name: Verify the successful build artifact and extract its APK
+        shell: bash
+        run: |
+          gh api "repos/$GH_REPO/actions/artifacts/18269593074/zip" > artifact.zip
+          sha256sum --check <<< '6d622a8c3cf4e2475f45e3e23bb7edbe7f3cb4cc989440eebaba35c5118839e7  artifact.zip'
+          unzip -p artifact.zip app-debug.apk > "$APK_NAME"
+          unzip -tq "$APK_NAME"
+          unzip -Z1 "$APK_NAME" > apk-entries.txt
+          grep -q 'libmsamr' apk-entries.txt
+      - name: Publish the APK to GitHub Releases
+        shell: bash
+        run: |
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "Release $TAG already exists."
+            exit 1
+          fi
+          if tag_sha=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object.sha' 2>/dev/null); then
+            test "$tag_sha" = "$BUILD_COMMIT"
+          else
+            gh api --method POST "repos/$GH_REPO/git/refs" \
+              -f "ref=refs/tags/$TAG" -f "sha=$BUILD_COMMIT" >/dev/null
+          fi
+          cat > release-notes.md <<'NOTES'
+          AMR-enabled Android APK for JioFiber and JioAirFiber.
+
+          - Waits for early SIP signaling before presenting incoming calls, with a timed fallback when acknowledgment is unavailable.
+          - Avoids accepting while an early SIP UPDATE is still being processed.
+          - Starts the app's 35-second unanswered-call countdown when the app starts ringing.
+          - Includes incoming ringing and early-update status in call reports.
+
+          Built by GitHub Actions from commit `718a44748bdfde6d31407bcbc10fe1dfefb14d36`.
+          NOTES
+          signer=$(find "${ANDROID_HOME:?}/build-tools" -type f -name apksigner | sort -V | tail -n 1)
+          if [ -n "$signer" ]; then
+            if "$signer" verify --print-certs "$APK_NAME" > current-cert.txt &&
+              gh release download v1.0.2 --repo "$GH_REPO" --pattern 'JioDialerAndroid-v1.0.2-AMR.apk' --output previous.apk &&
+              "$signer" verify --print-certs previous.apk > previous-cert.txt; then
+              previous_cert=$(grep -im1 'certificate SHA-256 digest:' previous-cert.txt | awk '{ print $NF }' || true)
+              current_cert=$(grep -im1 'certificate SHA-256 digest:' current-cert.txt | awk '{ print $NF }' || true)
+              if [ -n "$previous_cert" ] && [ -n "$current_cert" ] && [ "$previous_cert" != "$current_cert" ]; then
+                printf '\nThe signing certificate differs from v1.0.2. Android requires a fresh installation if v1.0.2 is already installed. Save your SIP settings and export contacts before uninstalling.\n' >> release-notes.md
+              fi
+            fi
+          fi
+          gh release create "$TAG" "$APK_NAME" --repo "$GH_REPO" --verify-tag \
+            --title "JioDialerAndroid v1.0.3" --notes-file release-notes.md --latest
