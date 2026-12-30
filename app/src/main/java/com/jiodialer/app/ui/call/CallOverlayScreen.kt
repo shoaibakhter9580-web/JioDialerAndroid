@@ -53,7 +53,8 @@ fun CallOverlayScreen(
     onToggleHold: () -> Unit,
     onSendDtmf: (Char) -> Unit,
     onDialSimFallback: () -> Unit,
-    onEndCall: () -> Unit
+    onEndCall: () -> Unit,
+    onAnswer: () -> Unit
 ) {
     var showDtmf by remember { mutableStateOf(false) }
 
@@ -108,7 +109,9 @@ fun CallOverlayScreen(
         }
 
         // Middle call controls or DTMF pad
-        if (showDtmf) {
+        if (call.isRinging) {
+            Spacer(Modifier.height(1.dp))
+        } else if (showDtmf) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -172,9 +175,18 @@ fun CallOverlayScreen(
             }
         }
 
+        if (call.isRinging) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                RingButton("Decline", DialerColors.DangerRed, onEndCall)
+                RingButton("Answer", Color(0xFF16A34A), onAnswer)
+            }
+        } else {
         // Bottom actions (SIM Fallback + End Call)
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Surface(
+            if (!call.isIncoming) Surface(
                 shape = RoundedCornerShape(50),
                 color = Color.White.copy(alpha = 0.14f),
                 modifier = Modifier
@@ -208,6 +220,21 @@ fun CallOverlayScreen(
                 )
             }
         }
+        }
+    }
+}
+
+@Composable
+private fun RingButton(label: String, color: Color, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(96.dp)
+            .clip(CircleShape)
+            .background(color)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text = label, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
     }
 }
 

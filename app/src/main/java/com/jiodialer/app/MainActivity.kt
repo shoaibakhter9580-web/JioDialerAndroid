@@ -3,6 +3,7 @@ package com.jiodialer.app
 import android.Manifest
 import android.content.Intent
 import android.database.Cursor
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
@@ -12,6 +13,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.lifecycle.lifecycleScope
+import com.jiodialer.app.calling.CallCenter
+import com.jiodialer.app.calling.CallService
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -87,10 +91,36 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CallCenter.init(application)
+        showOverLockScreen(CallCenter.callManager.activeCall.value != null)
+        lifecycleScope.launch {
+            CallCenter.callManager.activeCall.collect { showOverLockScreen(it != null) }
+        }
+        CallService.start(this)
+        handleCallIntent(intent)
         setContent {
             JioDialerTheme {
                 JioDialerApp(viewModel = viewModel)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleCallIntent(intent)
+    }
+
+    private fun handleCallIntent(intent: Intent?) {
+        if (intent?.action == CallService.ACTION_ANSWER) {
+            intent.action = null
+            CallCenter.callManager.answer()
+        }
+    }
+
+    private fun showOverLockScreen(show: Boolean) {
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(show)
+            setTurnScreenOn(show)
         }
     }
 }
@@ -163,11 +193,12 @@ private fun JioDialerApp(viewModel: DialerViewModel) {
 
     LaunchedEffect(Unit) {
         permissionsLauncher.launch(
-            arrayOf(
+            listOfNotNull(
                 Manifest.permission.RECORD_AUDIO,
                 Manifest.permission.CALL_PHONE,
-                Manifest.permission.READ_CONTACTS
-            )
+                Manifest.permission.READ_CONTACTS,
+                if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null
+            ).toTypedArray()
         )
     }
 
@@ -433,7 +464,8 @@ private fun JioDialerApp(viewModel: DialerViewModel) {
                     viewModel.callManager.endCall()
                     viewModel.callManager.dialViaNativeSim(callState.phone)
                 },
-                onEndCall = { viewModel.callManager.endCall() }
+                onEndCall = { viewModel.callManager.endCall() },
+                onAnswer = { viewModel.callManager.answer() }
             )
         }
     }

@@ -84,5 +84,7 @@ data class ActiveCallState(
     val isMuted: Boolean = false,
     val isSpeaker: Boolean = false,
     val isOnHold: Boolean = false,
-    val durationSeconds: Int = 0
+    val durationSeconds: Int = 0,
+    val isIncoming: Boolean = false,
+    val isRinging: Boolean = false
 )

@@ -11,6 +11,7 @@ import org.linphone.core.Core
 import org.linphone.core.CoreListenerStub
 import org.linphone.core.Factory
 import org.linphone.core.MediaEncryption
+import org.linphone.core.Reason
 import org.linphone.core.RegistrationState
 import org.linphone.core.TransportType
 
@@ -27,6 +28,10 @@ class SipEngine(
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var core: Core? = null
     private var toneGenerator: ToneGenerator? = null
+    private var trackedCall: Call? = null
+    private var lastConfig: SipConfig? = null
+
+    var onIncomingCall: (number: String, name: String) -> Unit = { _, _ -> }
 
     var isRegistered: Boolean = false
         private set
@@ -64,6 +69,24 @@ class SipEngine(
             state: Call.State,
             message: String
         ) {
+            if (state == Call.State.IncomingReceived) {
+                if (trackedCall != null && trackedCall != call) {
+                    call.decline(Reason.Busy)
+                    return
+                }
+                trackedCall = call
+                val address = call.remoteAddress
+                onIncomingCall(address.username ?: "", address.displayName ?: "")
+                return
+            }
+            if (state == Call.State.OutgoingInit && trackedCall == null) trackedCall = call
+            // Ignore events from any other call, such as one rejected as busy
+            if (trackedCall != call) return
+            if (state == Call.State.End || state == Call.State.Error || state == Call.State.Released) {
+                trackedCall = null
+                audioManager.isSpeakerphoneOn = false
+                audioManager.mode = AudioManager.MODE_NORMAL
+            }
             when (state) {
                 Call.State.OutgoingInit, Call.State.OutgoingProgress ->
                     onCallStatusChanged("Connecting via JioFiber SIP...", false, false)
@@ -107,6 +130,10 @@ class SipEngine(
             // Identify as the same device the router approved during provisioning
             if (instanceId.isNotBlank()) created.config.setString("misc", "uuid", instanceId)
             created.addListener(coreListener)
+            // The app's service plays the phone's own ringtone
+            created.isNativeRingingEnabled = false
+            created.ring = null
+            created.isKeepAliveEnabled = true
             created.start()
             // Offer only the codecs a phone line normally uses. AMR exists only in the AMR build.
             val wanted = setOf("AMR-WB", "AMR", "PCMA", "PCMU")
@@ -127,6 +154,11 @@ class SipEngine(
             onRegistrationChanged(SipRegState.IDLE, "Enter SIP username & password in menu")
             return false
         }
+
+        // Never re-register during a call, or again when nothing changed
+        if (trackedCall != null) return true
+        if (config == lastConfig && isRegistered) return true
+        lastConfig = config
 
         val id = config.uuid.trim().removePrefix("<").removeSuffix(">").removePrefix("urn:uuid:")
         if (id != instanceId) {
@@ -216,11 +248,20 @@ class SipEngine(
             val params = c.createCallParams(null) ?: return false
             params.isVideoEnabled = false
             params.mediaEncryption = MediaEncryption.None
-            c.inviteAddressWithParams(remote, params)
-            true
+            c.inviteAddressWithParams(remote, params) != null
         } catch (_: Exception) {
             false
         }
+    }
+
+    fun answer(): Boolean {
+        val call = trackedCall ?: return false
+        val c = core ?: return false
+        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        val params = c.createCallParams(call) ?: return false
+        params.isVideoEnabled = false
+        params.mediaEncryption = MediaEncryption.None
+        return call.acceptWithParams(params) == 0
     }
 
     fun setMuted(muted: Boolean) {
@@ -263,7 +304,8 @@ class SipEngine(
 
     fun hangup() {
         runCatching {
-            core?.getCurrentCall()?.terminate()
+            val call = trackedCall ?: core?.getCurrentCall()
+            if (call?.state == Call.State.IncomingReceived) call.decline(Reason.Declined) else call?.terminate()
             audioManager.isSpeakerphoneOn = false
             audioManager.mode = AudioManager.MODE_NORMAL
         }

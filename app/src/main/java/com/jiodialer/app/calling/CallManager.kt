@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.core.content.ContextCompat
 import com.jiodialer.app.model.ActiveCallState
+import com.jiodialer.app.model.CallDirection
 import com.jiodialer.app.model.CallRouteMode
 import com.jiodialer.app.model.SipConfig
 import com.jiodialer.app.sip.SipEngine
@@ -30,7 +31,7 @@ class CallManager(
     private val context: Context,
     private val scope: CoroutineScope,
     private val sipEngine: SipEngine,
-    private val onCallLogged: (name: String, normalizedPhone: String, contactId: String?) -> Unit,
+    private val onCallLogged: (name: String, normalizedPhone: String, contactId: String?, direction: CallDirection) -> Unit,
     private val onToast: (String) -> Unit
 ) {
     private val _activeCall = MutableStateFlow<ActiveCallState?>(null)
@@ -41,14 +42,46 @@ class CallManager(
     fun handleSipCallEvent(statusLabel: String, connected: Boolean, ended: Boolean) {
         if (ended) {
             if (statusLabel.startsWith("Call failed")) onToast(statusLabel)
-            stopTimer()
-            _activeCall.value = null
+            finish()
             return
         }
         val current = _activeCall.value ?: return
-        _activeCall.value = current.copy(statusText = statusLabel, isConnected = connected)
+        _activeCall.value = current.copy(statusText = statusLabel, isConnected = connected, isRinging = current.isRinging && !connected)
         if (connected && timerJob == null) {
             startTimer()
+        }
+    }
+
+    fun handleIncoming(rawNumber: String, name: String) {
+        val number = PhoneFormat.normalizeIndianNumber(rawNumber).ifBlank { rawNumber }
+        _activeCall.value = ActiveCallState(
+            name = name.ifBlank { PhoneFormat.formatDisplayNumber(number) },
+            phone = number,
+            formattedPhone = PhoneFormat.formatDisplayNumber(number),
+            routeLabel = "JioFiber SIP",
+            statusText = "Incoming call...",
+            isIncoming = true,
+            isRinging = true
+        )
+    }
+
+    fun answer() {
+        val cur = _activeCall.value ?: return
+        if (!cur.isRinging) return
+        if (sipEngine.answer()) {
+            _activeCall.value = cur.copy(isRinging = false, statusText = "Connecting...")
+        } else {
+            onToast("Could not answer the call")
+        }
+    }
+
+    private fun finish() {
+        stopTimer()
+        val cur = _activeCall.value ?: return
+        _activeCall.value = null
+        if (cur.isIncoming) {
+            val direction = if (cur.isConnected) CallDirection.INCOMING else CallDirection.MISSED
+            onCallLogged(cur.name, cur.phone, null, direction)
         }
     }
 
@@ -65,7 +98,8 @@ class CallManager(
         }
 
         val finalName = displayName.ifBlank { PhoneFormat.formatDisplayNumber(normalized) }
-        onCallLogged(finalName, normalized, contactId)
+        if (_activeCall.value != null) return
+        onCallLogged(finalName, normalized, contactId, CallDirection.OUTGOING)
 
         val useSip = when (sipConfig.callMode) {
             CallRouteMode.SIP_ONLY -> true
@@ -141,9 +175,8 @@ class CallManager(
     }
 
     fun endCall() {
-        stopTimer()
         sipEngine.hangup()
-        _activeCall.value = null
+        finish()
     }
 
     private fun startTimer() {

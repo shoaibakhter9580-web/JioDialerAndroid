@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.jiodialer.app.calling.CallCenter
 import com.jiodialer.app.calling.CallManager
 import com.jiodialer.app.contacts.ContactExporter
 import com.jiodialer.app.contacts.ContactImporter
@@ -36,10 +37,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     private val storage = DialerStorage(application)
 
+    init {
+        CallCenter.init(application)
+    }
+
     private val _contacts = MutableStateFlow(storage.loadContacts())
     val contacts: StateFlow<List<Contact>> = _contacts.asStateFlow()
 
-    private val _recents = MutableStateFlow(storage.loadRecents())
+    private val _recents = CallCenter.recents
     val recents: StateFlow<List<CallLogItem>> = _recents.asStateFlow()
 
     private val _sipConfig = MutableStateFlow(storage.loadSipConfig())
@@ -65,27 +70,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     private lateinit var wifiDetector: JioWifiDetector
 
-    val sipEngine: SipEngine = SipEngine(
-        context = application,
-        onRegistrationChanged = { regState, msg ->
-            if (::wifiDetector.isInitialized) {
-                wifiDetector.updateSipRegistrationState(regState, msg)
-            }
-        },
-        onCallStatusChanged = { label, connected, ended ->
-            callManager.handleSipCallEvent(label, connected, ended)
-        }
-    )
+    val sipEngine: SipEngine = CallCenter.sipEngine
 
-    val callManager: CallManager = CallManager(
-        context = application,
-        scope = viewModelScope,
-        sipEngine = sipEngine,
-        onCallLogged = { name, normalizedPhone, contactId ->
-            addCallLog(name, normalizedPhone, contactId)
-        },
-        onToast = { emitToast(it) }
-    )
+    val callManager: CallManager = CallCenter.callManager
 
     val activeCall: StateFlow<ActiveCallState?> = callManager.activeCall
 
@@ -102,6 +89,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         )
         wifiSipStatus = wifiDetector.status
         wifiDetector.startMonitoring()
+        viewModelScope.launch {
+            CallCenter.registration.collect { (state, msg) ->
+                wifiDetector.updateSipRegistrationState(state, msg)
+            }
+        }
     }
 
     private fun autoFillJioFiberSip(host: String, port: Int) {
@@ -359,25 +351,6 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         emitToast("Scanning Wi-Fi for JioFiber ONT...")
     }
 
-    private fun addCallLog(name: String, normalizedPhone: String, contactId: String?) {
-        val matched = contactId?.let { id -> _contacts.value.firstOrNull { it.id == id } }
-            ?: findContactByPhone(normalizedPhone)
-        val newEntry = CallLogItem(
-            id = "r-${UUID.randomUUID()}",
-            contactId = matched?.id,
-            name = matched?.name ?: name,
-            phone = normalizedPhone,
-            direction = CallDirection.OUTGOING,
-            timestamp = System.currentTimeMillis(),
-            hd = true,
-            spam = matched?.spam ?: false,
-            label = matched?.label ?: "India"
-        )
-        val updated = listOf(newEntry) + _recents.value
-        _recents.value = updated
-        storage.saveRecents(updated)
-    }
-
     private fun emitToast(msg: String) {
         _toastMessage.tryEmit(msg)
     }
@@ -385,6 +358,5 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         super.onCleared()
         wifiDetector.stopMonitoring()
-        sipEngine.destroy()
     }
 }
