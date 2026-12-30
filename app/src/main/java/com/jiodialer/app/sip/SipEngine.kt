@@ -36,6 +36,7 @@ class SipEngine(
     private var trackedCall: Call? = null
     private var lastConfig: SipConfig? = null
 
+    var onReport: (String) -> Unit = {}
     var onIncomingCall: (number: String, name: String) -> Unit = { _, _ -> }
 
     var isRegistered: Boolean = false
@@ -51,14 +52,14 @@ class SipEngine(
     private fun startLogCapture() {
         if (loggingStarted) return
         loggingStarted = true
-        val keys = Regex("^(SIP/2.0|INVITE |Warning:|c=|m=audio|a=rtpmap|a=fmtp|a=sendrecv|a=sendonly|a=recvonly|a=inactive)|octet|AMR|msaaudio|AAudio")
+        val keys = Regex("^(SIP/2.0|INVITE |Warning:|BYE |ACK |CANCEL |Contact:|Reason:|Record-Route:|c=|m=audio|a=candidate|a=rtpmap|a=fmtp|a=sendrecv|a=sendonly|a=recvonly|a=inactive)|octet|AMR|msaaudio|AAudio|[Nn]o RTP")
         val logging = Factory.instance().loggingService
         logging.setLogLevel(LogLevel.Message)
         logging.addListener { _, _, _, message ->
             message.lineSequence().map { it.trim() }.filter { keys.containsMatchIn(it) }.forEach { line ->
                 synchronized(logLines) {
                     logLines.addLast(line.take(200))
-                    while (logLines.size > 120) logLines.removeFirst()
+                    while (logLines.size > 200) logLines.removeFirst()
                 }
             }
         }
@@ -71,6 +72,7 @@ class SipEngine(
             val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             clipboard.setPrimaryClip(ClipData.newPlainText("call report", report))
         }
+        runCatching { onReport(report) }
     }
 
     private val coreListener = object : CoreListenerStub() {
@@ -132,7 +134,10 @@ class SipEngine(
                     audioInfo = "codec: ${it.mimeType}/${it.clockRate} fmtp=${it.recvFmtp}"
                 }
             }
-            if (state == Call.State.End || state == Call.State.Error) copyReport(call.errorInfo.protocolCode)
+            if (state == Call.State.End || state == Call.State.Error) {
+                audioInfo += "\nended: $state ${call.errorInfo.phrase} after ${call.duration}s, last message: $message"
+                copyReport(call.errorInfo.protocolCode)
+            }
             if (state == Call.State.End || state == Call.State.Error || state == Call.State.Released) {
                 trackedCall = null
                 audioManager.isSpeakerphoneOn = false
@@ -193,6 +198,11 @@ class SipEngine(
             created.isNativeRingingEnabled = false
             created.ring = null
             created.isKeepAliveEnabled = true
+            // Change voice bitrate and buffering to suit the network
+            created.isAdaptiveRateControlEnabled = true
+            created.isAudioAdaptiveJittcompEnabled = true
+            // If the other side's hang-up never arrives, end the call once voice stops for 20 s
+            created.nortpTimeout = 20
             // The router is reached over IPv4, so keep the voice stream on IPv4 too
             created.isIpv6Enabled = false
             created.start()
@@ -306,6 +316,9 @@ class SipEngine(
         return try {
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
             resetReport()
+            // Clear any call left over from before, which would make the new one fail
+            trackedCall = null
+            c.terminateAllCalls()
             core?.isMicEnabled = true
             val remote = c.interpretUrl(normalizedNumber) ?: return false
             val params = c.createCallParams(null) ?: return false

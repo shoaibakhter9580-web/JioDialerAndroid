@@ -53,6 +53,7 @@ object CallCenter {
             }
             callManager.handleIncoming(number, contact?.name ?: name)
         }
+        sipEngine.onReport = { CallService.showReport(app, it) }
         sipEngine.initialize()
     }
 

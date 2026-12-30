@@ -16,6 +16,10 @@ import android.media.RingtoneManager
 import android.media.VolumeProvider
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
@@ -37,6 +41,7 @@ class CallService : Service() {
     private var ringtone: Ringtone? = null
     private var oldRingVolume: Int? = null
     private var volumeKeys: MediaSession? = null
+    private var wifiBinding: ConnectivityManager.NetworkCallback? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -54,6 +59,7 @@ class CallService : Service() {
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jiodialer:sip").apply { acquire() }
 
+        keepOnWifi()
         CallCenter.registerSaved()
         silence = { stopRinging() }
 
@@ -74,11 +80,36 @@ class CallService : Service() {
 
     override fun onDestroy() {
         silence = null
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        wifiBinding?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
+        runCatching { connectivity.bindProcessToNetwork(null) }
         stopRinging()
         scope.cancel()
         runCatching { wifiLock?.release() }
         runCatching { wakeLock?.release() }
         super.onDestroy()
+    }
+
+    /** The router's Wi-Fi may look weaker than mobile data to Android, so use Wi-Fi explicitly. */
+    private fun keepOnWifi() {
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                connectivity.bindProcessToNetwork(network)
+            }
+
+            override fun onLost(network: Network) {
+                connectivity.bindProcessToNetwork(null)
+            }
+        }
+        runCatching {
+            connectivity.registerNetworkCallback(request, callback)
+            wifiBinding = callback
+        }
     }
 
     private fun createChannels() {
@@ -218,6 +249,26 @@ class CallService : Service() {
 
         /** Stops the ringing without rejecting the call. Set while the service runs. */
         var silence: (() -> Unit)? = null
+
+        /** A notification that shares the last call's report, for finding faults. */
+        fun showReport(context: Context, report: String) {
+            val send = Intent(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, report)
+            val tap = PendingIntent.getActivity(
+                context, 3,
+                Intent.createChooser(send, "Share call report").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notification = Notification.Builder(context, CHANNEL_STATUS)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle("Last call report")
+                .setContentText("Tap to share it")
+                .setContentIntent(tap)
+                .setAutoCancel(true)
+                .build()
+            context.getSystemService(NotificationManager::class.java).notify(3, notification)
+        }
 
         fun start(context: Context) {
             runCatching { ContextCompat.startForegroundService(context, Intent(context, CallService::class.java)) }
