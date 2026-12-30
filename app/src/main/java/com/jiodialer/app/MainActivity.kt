@@ -104,6 +104,7 @@ class MainActivity : ComponentActivity() {
                 // Volume buttons change call volume during a call
                 volumeControlStream = if (it != null) AudioManager.STREAM_VOICE_CALL
                     else AudioManager.USE_DEFAULT_STREAM_TYPE
+            }
         }
         CallService.start(this)
         handleCallIntent(intent)

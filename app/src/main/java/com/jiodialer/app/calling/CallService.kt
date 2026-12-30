@@ -185,7 +185,7 @@ class CallService : Service() {
             setPlaybackState(
                 PlaybackState.Builder().setState(PlaybackState.STATE_PLAYING, 0, 1f).build()
             )
-            setPlaybackToRemote(object : VolumeProvider(VOLUME_CONTROL_RELATIVE, 100, 50) {
+            setPlaybackToRemote(object : VolumeProvider(VolumeProvider.VOLUME_CONTROL_RELATIVE, 100, 50) {
                 override fun onAdjustVolume(direction: Int) {
                     if (direction != 0) stopRinging()
                 }
