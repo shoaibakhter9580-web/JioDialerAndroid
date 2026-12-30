@@ -27,16 +27,22 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Voicemail
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,6 +75,8 @@ fun KeypadScreen(
     onCallDialed: () -> Unit,
     onCallContact: (Contact) -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
+    var pasteMenuOpen by remember { mutableStateOf(false) }
     val suggested = remember(contacts, dialedNumber) {
         val qDigits = PhoneFormat.digitsOnly(dialedNumber)
         if (qDigits.isEmpty()) {
@@ -219,18 +227,36 @@ fun KeypadScreen(
                         )
                     }
 
-                    Text(
-                        text = dialedNumber.ifEmpty { "Enter number" },
-                        fontSize = if (dialedNumber.isEmpty()) 18.sp else 26.sp,
-                        fontWeight = if (dialedNumber.isEmpty()) FontWeight.Normal else FontWeight.Medium,
-                        color = if (dialedNumber.isEmpty()) DialerColors.TextMuted else DialerColors.TextPrimary,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    Box(
                         modifier = Modifier
                             .weight(1f)
-                            .padding(horizontal = 8.dp)
-                    )
+                            .combinedClickable(
+                                onClick = { pasteMenuOpen = true },
+                                onLongClickLabel = "Paste phone number",
+                                onLongClick = { pasteMenuOpen = true }
+                            )
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = dialedNumber.ifEmpty { "Enter number" },
+                            fontSize = if (dialedNumber.isEmpty()) 18.sp else 26.sp,
+                            fontWeight = if (dialedNumber.isEmpty()) FontWeight.Normal else FontWeight.Medium,
+                            color = if (dialedNumber.isEmpty()) DialerColors.TextMuted else DialerColors.TextPrimary,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        DropdownMenu(expanded = pasteMenuOpen, onDismissRequest = { pasteMenuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Paste") },
+                                onClick = {
+                                    pasteMenuOpen = false
+                                    onSetNumber(clipboard.getText()?.text.orEmpty())
+                                }
+                            )
+                        }
+                    }
 
                     Box(
                         modifier = Modifier

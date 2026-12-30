@@ -154,7 +154,12 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setDialedNumber(raw: String) {
-        _dialedNumber.value = raw.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+        val number = PhoneFormat.cleanDialInput(raw)
+        if (number.isEmpty()) {
+            emitToast("Clipboard has no phone number")
+        } else {
+            _dialedNumber.value = number
+        }
     }
 
     fun backspaceDialed() {

@@ -91,9 +91,9 @@ class CallManager(
         contactId: String? = null,
         sipConfig: SipConfig
     ) {
-        val normalized = PhoneFormat.normalizeIndianNumber(rawPhone)
-        if (normalized.isBlank()) {
-            onToast("Enter a valid number")
+        val normalized = PhoneFormat.normalizeForDialing(rawPhone)
+        if (normalized == null) {
+            onToast("Enter the full phone number, including the STD code for a landline")
             return
         }
 
@@ -125,8 +125,7 @@ class CallManager(
     }
 
     fun dialViaNativeSim(rawPhone: String) {
-        val normalized = PhoneFormat.normalizeIndianNumber(rawPhone)
-        if (normalized.isBlank()) return
+        val normalized = PhoneFormat.normalizeForDialing(rawPhone) ?: return
 
         val hasCallPerm = ContextCompat.checkSelfPermission(
             context,
