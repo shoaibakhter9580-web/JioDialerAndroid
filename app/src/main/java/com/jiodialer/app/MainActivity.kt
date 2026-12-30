@@ -96,6 +96,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Volume buttons change the call volume
+        volumeControlStream = android.media.AudioManager.STREAM_VOICE_CALL
         CallCenter.init(application)
         showOverLockScreen(CallCenter.callManager.activeCall.value != null)
         lifecycleScope.launch {

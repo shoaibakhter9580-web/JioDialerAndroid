@@ -206,6 +206,9 @@ class SipEngine(
             // The router is reached over IPv4, so keep the voice stream on IPv4 too
             created.isIpv6Enabled = false
             created.start()
+            // Louder voice: what you hear, and what the other person hears
+            created.playbackGainDb = 6f
+            created.micGainDb = 5f
             // Offer only the codecs a phone line normally uses. AMR exists only in the AMR build.
             val wanted = setOf("AMR-WB", "AMR", "PCMA", "PCMU")
             created.audioPayloadTypes.forEach { pt ->

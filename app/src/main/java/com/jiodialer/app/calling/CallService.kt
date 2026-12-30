@@ -44,6 +44,7 @@ class CallService : Service() {
     private var wifiBinding: ConnectivityManager.NetworkCallback? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var connectedAt = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -121,17 +122,25 @@ class CallService : Service() {
             NotificationChannel(CHANNEL_INCOMING, "Incoming calls", NotificationManager.IMPORTANCE_HIGH)
                 .apply { setSound(null, null) }
         )
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_ONGOING, "Ongoing call", NotificationManager.IMPORTANCE_DEFAULT)
+                .apply { setSound(null, null) }
+        )
     }
 
     private fun foreground(call: ActiveCallState?) {
         val notification = build(call)
-        // A separate ID makes Android treat an incoming call as new, so it pops up
-        val id = if (call?.isRinging == true) INCOMING_ID else ID
-        val oldId = if (id == ID) INCOMING_ID else ID
+        // Separate IDs make Android treat an incoming or ongoing call as new
+        val id = when {
+            call == null -> ID
+            call.isRinging -> INCOMING_ID
+            else -> ONGOING_ID
+        }
+        val oldIds = listOf(ID, INCOMING_ID, ONGOING_ID) - id
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT < 29) {
             startForeground(id, notification)
-            manager.cancel(oldId)
+            oldIds.forEach { manager.cancel(it) }
             return
         }
         val phoneType = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
@@ -142,7 +151,7 @@ class CallService : Service() {
         // Android refuses the microphone type in some background states
         runCatching { startForeground(id, notification, type) }
             .onFailure { runCatching { startForeground(id, notification, phoneType) } }
-        manager.cancel(oldId)
+        oldIds.forEach { manager.cancel(it) }
     }
 
     private fun build(call: ActiveCallState?): Notification {
@@ -154,7 +163,15 @@ class CallService : Service() {
             flags
         )
         val ringing = call?.isRinging == true
-        val builder = Notification.Builder(this, if (ringing) CHANNEL_INCOMING else CHANNEL_STATUS)
+        val ongoing = call != null && !ringing
+        val channel = when {
+            ringing -> CHANNEL_INCOMING
+            ongoing -> CHANNEL_ONGOING
+            else -> CHANNEL_STATUS
+        }
+        if (call?.isConnected != true) connectedAt = 0L
+        else if (connectedAt == 0L) connectedAt = System.currentTimeMillis()
+        val builder = Notification.Builder(this, channel)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(call?.name ?: "Ready for calls")
             .setContentText(
@@ -181,6 +198,22 @@ class CallService : Service() {
             } else {
                 builder.addAction(Notification.Action.Builder(null, "Answer", activity(1, ACTION_ANSWER)).build())
                     .addAction(Notification.Action.Builder(null, "Decline", decline).build())
+            }
+        } else if (ongoing) {
+            // Call style shows the running-call timer in the status bar; tapping it opens the app
+            val hangUp = PendingIntent.getService(
+                this, 4, Intent(this, CallService::class.java).setAction(ACTION_DECLINE), flags
+            )
+            builder.setCategory(Notification.CATEGORY_CALL)
+            if (connectedAt != 0L) {
+                builder.setWhen(connectedAt).setShowWhen(true).setUsesChronometer(true)
+            }
+            if (Build.VERSION.SDK_INT >= 31) {
+                val caller = Person.Builder().setName(call?.name ?: "Unknown").setImportant(true).build()
+                builder.setStyle(Notification.CallStyle.forOngoingCall(caller, hangUp))
+                builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            } else {
+                builder.addAction(Notification.Action.Builder(null, "Hang up", hangUp).build())
             }
         }
         return builder.build()
@@ -244,6 +277,8 @@ class CallService : Service() {
         const val ACTION_DECLINE = "com.jiodialer.app.DECLINE"
         private const val CHANNEL_STATUS = "status"
         private const val CHANNEL_INCOMING = "incoming"
+        private const val CHANNEL_ONGOING = "ongoing"
+        private const val ONGOING_ID = 4
         private const val ID = 1
         private const val INCOMING_ID = 2
 
