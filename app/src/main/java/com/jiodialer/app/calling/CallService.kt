@@ -3,6 +3,7 @@ package com.jiodialer.app.calling
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.Person
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
@@ -12,6 +13,9 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.media.VolumeProvider
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
@@ -32,6 +36,7 @@ class CallService : Service() {
     private val scope = MainScope()
     private var ringtone: Ringtone? = null
     private var oldRingVolume: Int? = null
+    private var volumeKeys: MediaSession? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -50,6 +55,7 @@ class CallService : Service() {
         wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jiodialer:sip").apply { acquire() }
 
         CallCenter.registerSaved()
+        silence = { stopRinging() }
 
         scope.launch {
             CallCenter.callManager.activeCall
@@ -67,6 +73,7 @@ class CallService : Service() {
     }
 
     override fun onDestroy() {
+        silence = null
         stopRinging()
         scope.cancel()
         runCatching { wifiLock?.release() }
@@ -87,8 +94,13 @@ class CallService : Service() {
 
     private fun foreground(call: ActiveCallState?) {
         val notification = build(call)
+        // A separate ID makes Android treat an incoming call as new, so it pops up
+        val id = if (call?.isRinging == true) INCOMING_ID else ID
+        val oldId = if (id == ID) INCOMING_ID else ID
+        val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT < 29) {
-            startForeground(ID, notification)
+            startForeground(id, notification)
+            manager.cancel(oldId)
             return
         }
         val phoneType = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
@@ -97,8 +109,9 @@ class CallService : Service() {
             type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         }
         // Android refuses the microphone type in some background states
-        runCatching { startForeground(ID, notification, type) }
-            .onFailure { runCatching { startForeground(ID, notification, phoneType) } }
+        runCatching { startForeground(id, notification, type) }
+            .onFailure { runCatching { startForeground(id, notification, phoneType) } }
+        manager.cancel(oldId)
     }
 
     private fun build(call: ActiveCallState?): Notification {
@@ -128,8 +141,16 @@ class CallService : Service() {
             )
             builder.setCategory(Notification.CATEGORY_CALL)
                 .setFullScreenIntent(activity(0, null), true)
-                .addAction(Notification.Action.Builder(null, "Answer", activity(1, ACTION_ANSWER)).build())
-                .addAction(Notification.Action.Builder(null, "Decline", decline).build())
+            if (Build.VERSION.SDK_INT >= 31) {
+                // Android's call layout: green Answer and red Decline buttons
+                val caller = Person.Builder().setName(call?.name ?: "Unknown").setImportant(true).build()
+                builder.setStyle(
+                    Notification.CallStyle.forIncomingCall(caller, decline, activity(1, ACTION_ANSWER))
+                )
+            } else {
+                builder.addAction(Notification.Action.Builder(null, "Answer", activity(1, ACTION_ANSWER)).build())
+                    .addAction(Notification.Action.Builder(null, "Decline", decline).build())
+            }
         }
         return builder.build()
     }
@@ -152,12 +173,30 @@ class CallService : Service() {
                 play()
             }
         }
+        listenForVolumeKeys()
         @Suppress("DEPRECATION")
         (getSystemService(Context.VIBRATOR_SERVICE) as Vibrator)
             .vibrate(VibrationEffect.createWaveform(longArrayOf(0, 800, 800), 0))
     }
 
+    /** While ringing, lets a volume button silence the call even from another app. */
+    private fun listenForVolumeKeys() {
+        volumeKeys = MediaSession(this, "jiodialer:ring").apply {
+            setPlaybackState(
+                PlaybackState.Builder().setState(PlaybackState.STATE_PLAYING, 0, 1f).build()
+            )
+            setPlaybackToRemote(object : VolumeProvider(VOLUME_CONTROL_RELATIVE, 100, 50) {
+                override fun onAdjustVolume(direction: Int) {
+                    if (direction != 0) stopRinging()
+                }
+            })
+            isActive = true
+        }
+    }
+
     private fun stopRinging() {
+        volumeKeys?.release()
+        volumeKeys = null
         ringtone?.stop()
         ringtone = null
         oldRingVolume?.let { volume ->
@@ -175,6 +214,10 @@ class CallService : Service() {
         private const val CHANNEL_STATUS = "status"
         private const val CHANNEL_INCOMING = "incoming"
         private const val ID = 1
+        private const val INCOMING_ID = 2
+
+        /** Stops the ringing without rejecting the call. Set while the service runs. */
+        var silence: (() -> Unit)? = null
 
         fun start(context: Context) {
             runCatching { ContextCompat.startForegroundService(context, Intent(context, CallService::class.java)) }

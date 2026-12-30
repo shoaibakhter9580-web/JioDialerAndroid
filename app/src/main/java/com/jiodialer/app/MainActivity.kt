@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.NotificationManager
 import android.media.AudioManager
 import android.os.PowerManager
+import android.view.KeyEvent
 import android.provider.Settings
 import android.content.Intent
 import android.database.Cursor
@@ -122,6 +123,16 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         viewModel.syncFromPhone()
         CallService.start(this)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val volumeKey = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+            event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        if (volumeKey && CallCenter.callManager.activeCall.value?.isRinging == true) {
+            CallService.silence?.invoke()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private fun handleCallIntent(intent: Intent?) {
