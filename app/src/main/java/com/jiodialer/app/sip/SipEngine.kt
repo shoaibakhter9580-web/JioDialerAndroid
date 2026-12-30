@@ -41,13 +41,13 @@ class SipEngine(
     private var trackedCall: Call? = null
     private data class OutgoingAttempt(
         val number: String,
+        val remainingCodecs: ArrayDeque<String>,
         var remoteAlerted: Boolean = false,
-        var retryCodecs: Set<String> = emptySet(),
-        var retryAfterRelease: Boolean = false
+        var retryAfterRelease: String? = null
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val preferredCodecs = setOf("AMR-WB", "AMR", "PCMA", "PCMU")
+    private val preferredCodecs = listOf("AMR-WB", "AMR", "PCMA", "PCMU")
     private var outgoingAttempt: OutgoingAttempt? = null
     private var lastConfig: SipConfig? = null
     private var isRegistering = false
@@ -176,15 +176,20 @@ class SipEngine(
                     val code = error.protocolCode
                     audioInfo += "\nended: $state ${error.phrase} after ${call.duration}s, last message: $message"
                     val attempt = outgoingAttempt
+                    if (attempt?.retryAfterRelease != null) return
                     val invalidSdp = listOf(message, error.phrase, error.warnings).any {
                         it.orEmpty().contains("invalid SDP", ignoreCase = true)
                     }
-                    if (state == Call.State.Error && invalidSdp && attempt != null &&
-                        !attempt.remoteAlerted && attempt.retryCodecs.isNotEmpty() && isRegistered
+                    // A generic 487 can be cancellation. Retry only a media rejection.
+                    if (state == Call.State.Error && (invalidSdp || code == 488) &&
+                        attempt != null && !attempt.remoteAlerted && isRegistered
                     ) {
-                        attempt.retryAfterRelease = true
-                        onCallStatusChanged("Retrying SIP audio setup...", false, false)
-                        return
+                        val nextCodec = attempt.remainingCodecs.removeFirstOrNull()
+                        if (nextCodec != null) {
+                            attempt.retryAfterRelease = nextCodec
+                            onCallStatusChanged("Trying $nextCodec audio...", false, false)
+                            return
+                        }
                     }
                     copyReport(code)
                     val label = if (state == Call.State.Error || code >= 300) {
@@ -197,19 +202,19 @@ class SipEngine(
                 Call.State.Released -> {
                     val attempt = outgoingAttempt
                     trackedCall = null
-                    if (attempt == null || !attempt.retryAfterRelease) {
+                    val codec = attempt?.retryAfterRelease
+                    if (attempt == null || codec == null) {
                         finishCall("Call ended")
                         return
                     }
 
-                    val codecs = attempt.retryCodecs
-                    attempt.retryCodecs = emptySet()
-                    attempt.retryAfterRelease = false
                     // Let Linphone release the rejected SIP dialog before creating another.
                     mainHandler.post {
                         if (outgoingAttempt !== attempt) return@post
-                        configureAudioCodecs(core, codecs)
-                        if (!isRegistered || !invite(attempt.number)) {
+                        attempt.retryAfterRelease = null
+                        configureAudioCodecs(core, listOf(codec))
+                        val started = isRegistered && invite(attempt.number)
+                        if (!started && outgoingAttempt === attempt && attempt.retryAfterRelease == null) {
                             finishCall("Call failed: could not retry SIP audio setup")
                         }
                     }
@@ -219,7 +224,7 @@ class SipEngine(
         }
     }
 
-    private fun configureAudioCodecs(target: Core?, codecs: Set<String>) {
+    private fun configureAudioCodecs(target: Core?, codecs: Collection<String>) {
         target?.audioPayloadTypes?.forEach { payload ->
             payload.enable(payload.mimeType.uppercase() in codecs)
         }
@@ -272,6 +277,10 @@ class SipEngine(
             // Louder voice: what you hear, and what the other person hears
             created.playbackGainDb = 6f
             created.micGainDb = 5f
+            val priority = preferredCodecs.withIndex().associate { it.value to it.index }
+            val orderedPayloads = created.audioPayloadTypes
+                .sortedBy { priority[it.mimeType.uppercase()] ?: Int.MAX_VALUE }
+            created.setAudioPayloadTypes(orderedPayloads.toTypedArray())
             configureAudioCodecs(created, preferredCodecs)
             core = created
         } catch (_: Throwable) {
@@ -381,16 +390,16 @@ class SipEngine(
         val c = core ?: return false
         if (trackedCall != null || outgoingAttempt != null) return false
 
-        val offered = c.audioPayloadTypes.filter { it.enabled() }.map { it.mimeType.uppercase() }.toSet()
-        val g711 = offered.intersect(setOf("PCMA", "PCMU"))
-        val retryCodecs = when {
-            g711.size < offered.size -> g711
-            g711.size > 1 -> setOf("PCMA")
-            else -> emptySet()
-        }
-        outgoingAttempt = OutgoingAttempt(normalizedNumber, retryCodecs = retryCodecs)
+        val enabled = c.audioPayloadTypes.filter { it.enabled() }.map { it.mimeType.uppercase() }.toSet()
+        val offered = preferredCodecs.filter { it in enabled }
+        if (offered.isEmpty()) return false
+
+        // A single-codec offer is only different when the first offer had several codecs.
+        val fallbacks = if (offered.size > 1) offered else emptyList()
+        val attempt = OutgoingAttempt(normalizedNumber, ArrayDeque(fallbacks))
+        outgoingAttempt = attempt
         resetReport()
-        if (invite(normalizedNumber)) return true
+        if (invite(normalizedNumber) || attempt.retryAfterRelease != null) return true
         outgoingAttempt = null
         resetAudioRoute()
         return false
@@ -508,7 +517,7 @@ class SipEngine(
     }
 
     fun hangup() {
-        val retryPending = outgoingAttempt?.retryAfterRelease == true
+        val retryPending = outgoingAttempt?.retryAfterRelease != null
         outgoingAttempt = null
         runCatching {
             val call = trackedCall
