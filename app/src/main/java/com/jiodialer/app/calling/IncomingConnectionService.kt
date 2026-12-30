@@ -28,7 +28,7 @@ class IncomingConnectionService : ConnectionService() {
 
         return IncomingConnection(id).apply {
             connection = this
-            setConnectionProperties(PROPERTY_SELF_MANAGED)
+            setConnectionProperties(Connection.PROPERTY_SELF_MANAGED)
             setAudioModeIsVoip(true)
             setAddress(request.address, TelecomManager.PRESENTATION_ALLOWED)
             setCallerDisplayName(call.name, TelecomManager.PRESENTATION_ALLOWED)
