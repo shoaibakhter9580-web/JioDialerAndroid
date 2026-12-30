@@ -1,6 +1,10 @@
 package com.jiodialer.app
 
 import android.Manifest
+import android.app.NotificationManager
+import android.media.AudioManager
+import android.os.PowerManager
+import android.provider.Settings
 import android.content.Intent
 import android.database.Cursor
 import android.os.Build
@@ -94,7 +98,11 @@ class MainActivity : ComponentActivity() {
         CallCenter.init(application)
         showOverLockScreen(CallCenter.callManager.activeCall.value != null)
         lifecycleScope.launch {
-            CallCenter.callManager.activeCall.collect { showOverLockScreen(it != null) }
+            CallCenter.callManager.activeCall.collect {
+                showOverLockScreen(it != null)
+                // Volume buttons change call volume during a call
+                volumeControlStream = if (it != null) AudioManager.STREAM_VOICE_CALL
+                    else AudioManager.USE_DEFAULT_STREAM_TYPE
         }
         CallService.start(this)
         handleCallIntent(intent)
@@ -108,6 +116,12 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleCallIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.syncFromPhone()
+        CallService.start(this)
     }
 
     private fun handleCallIntent(intent: Intent?) {
@@ -150,7 +164,10 @@ private fun JioDialerApp(viewModel: DialerViewModel) {
     // Request runtime audio, contacts, and call permissions gracefully
     val permissionsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { }
+    ) {
+        viewModel.syncFromPhone()
+        askToStayAwake(context)
+    }
 
     val contactsPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -197,6 +214,7 @@ private fun JioDialerApp(viewModel: DialerViewModel) {
                 Manifest.permission.RECORD_AUDIO,
                 Manifest.permission.CALL_PHONE,
                 Manifest.permission.READ_CONTACTS,
+                Manifest.permission.READ_CALL_LOG,
                 if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null
             ).toTypedArray()
         )
@@ -493,6 +511,20 @@ private fun JioDialerApp(viewModel: DialerViewModel) {
             },
             onDismiss = { showFavoritePicker = false }
         )
+    }
+}
+
+/** Asks for the settings that let calls ring while the app is closed, one at a time. */
+private fun askToStayAwake(context: android.content.Context) {
+    val app = android.net.Uri.parse("package:${context.packageName}")
+    val power = context.getSystemService(android.content.Context.POWER_SERVICE) as PowerManager
+    val notifications = context.getSystemService(NotificationManager::class.java)
+    runCatching {
+        if (!power.isIgnoringBatteryOptimizations(context.packageName)) {
+            context.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, app))
+        } else if (Build.VERSION.SDK_INT >= 34 && !notifications.canUseFullScreenIntent()) {
+            context.startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, app))
+        }
     }
 }
 

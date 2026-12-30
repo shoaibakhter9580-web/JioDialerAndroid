@@ -1,5 +1,7 @@
 package com.jiodialer.app.sip
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.media.AudioManager
 import android.media.ToneGenerator
@@ -7,6 +9,9 @@ import com.jiodialer.app.model.SipConfig
 import com.jiodialer.app.model.SipRegState
 import org.linphone.core.Account
 import org.linphone.core.Call
+import org.linphone.core.CallStats
+import org.linphone.core.LogLevel
+import org.linphone.core.StreamType
 import org.linphone.core.Core
 import org.linphone.core.CoreListenerStub
 import org.linphone.core.Factory
@@ -36,7 +41,46 @@ class SipEngine(
     var isRegistered: Boolean = false
         private set
 
+    private var audioInfo = "codec: none"
+    private var maxDown = 0f
+    private var maxUp = 0f
+    private val logLines = ArrayDeque<String>()
+    private var loggingStarted = false
+
+    /** Keeps the SIP and media lines of Linphone's log, without passwords, for a call report. */
+    private fun startLogCapture() {
+        if (loggingStarted) return
+        loggingStarted = true
+        val keys = Regex("^(SIP/2.0|INVITE |Warning:|c=|m=audio|a=rtpmap|a=fmtp|a=sendrecv|a=sendonly|a=recvonly|a=inactive)|octet|AMR|msaaudio|AAudio")
+        val logging = Factory.instance().loggingService
+        logging.setLogLevel(LogLevel.Message)
+        logging.addListener { _, _, _, message ->
+            message.lineSequence().map { it.trim() }.filter { keys.containsMatchIn(it) }.forEach { line ->
+                synchronized(logLines) {
+                    logLines.addLast(line.take(200))
+                    while (logLines.size > 120) logLines.removeFirst()
+                }
+            }
+        }
+    }
+
+    private fun copyReport(code: Int) {
+        val lines = synchronized(logLines) { logLines.joinToString("\n") }
+        val report = "code=$code\n$audioInfo\nmax received=${maxDown} kbit/s, max sent=${maxUp} kbit/s\n$lines"
+        runCatching {
+            val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("call report", report))
+        }
+    }
+
     private val coreListener = object : CoreListenerStub() {
+        override fun onCallStatsUpdated(core: Core, call: Call, stats: CallStats) {
+            if (stats.type == StreamType.Audio) {
+                maxDown = maxOf(maxDown, stats.downloadBandwidth)
+                maxUp = maxOf(maxUp, stats.uploadBandwidth)
+            }
+        }
+
         override fun onAccountRegistrationStateChanged(
             core: Core,
             account: Account,
@@ -75,6 +119,7 @@ class SipEngine(
                     return
                 }
                 trackedCall = call
+                resetReport()
                 val address = call.remoteAddress
                 onIncomingCall(address.username ?: "", address.displayName ?: "")
                 return
@@ -82,6 +127,12 @@ class SipEngine(
             if (state == Call.State.OutgoingInit && trackedCall == null) trackedCall = call
             // Ignore events from any other call, such as one rejected as busy
             if (trackedCall != call) return
+            if (state == Call.State.StreamsRunning) {
+                call.currentParams.usedAudioPayloadType?.let {
+                    audioInfo = "codec: ${it.mimeType}/${it.clockRate} fmtp=${it.recvFmtp}"
+                }
+            }
+            if (state == Call.State.End || state == Call.State.Error) copyReport(call.errorInfo.protocolCode)
             if (state == Call.State.End || state == Call.State.Error || state == Call.State.Released) {
                 trackedCall = null
                 audioManager.isSpeakerphoneOn = false
@@ -114,6 +165,13 @@ class SipEngine(
         }
     }
 
+    private fun resetReport() {
+        audioInfo = "codec: none"
+        maxDown = 0f
+        maxUp = 0f
+        synchronized(logLines) { logLines.clear() }
+    }
+
     private var instanceId: String = ""
 
     fun initialize() {
@@ -121,6 +179,7 @@ class SipEngine(
         try {
             val factory = Factory.instance()
             factory.setDebugMode(false, "JioDialer")
+            startLogCapture()
             val created = factory.createCore(null, null, appContext)
             created.setUserAgent("JioJoin", "1.0")
             created.setMediaEncryption(MediaEncryption.None)
@@ -134,6 +193,8 @@ class SipEngine(
             created.isNativeRingingEnabled = false
             created.ring = null
             created.isKeepAliveEnabled = true
+            // The router is reached over IPv4, so keep the voice stream on IPv4 too
+            created.isIpv6Enabled = false
             created.start()
             // Offer only the codecs a phone line normally uses. AMR exists only in the AMR build.
             val wanted = setOf("AMR-WB", "AMR", "PCMA", "PCMU")
@@ -244,6 +305,8 @@ class SipEngine(
         val c = core ?: return false
         return try {
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            resetReport()
+            core?.isMicEnabled = true
             val remote = c.interpretUrl(normalizedNumber) ?: return false
             val params = c.createCallParams(null) ?: return false
             params.isVideoEnabled = false
@@ -258,6 +321,7 @@ class SipEngine(
         val call = trackedCall ?: return false
         val c = core ?: return false
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        c.isMicEnabled = true
         val params = c.createCallParams(call) ?: return false
         params.isVideoEnabled = false
         params.mediaEncryption = MediaEncryption.None

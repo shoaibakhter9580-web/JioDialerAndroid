@@ -31,6 +31,7 @@ import kotlinx.coroutines.launch
 class CallService : Service() {
     private val scope = MainScope()
     private var ringtone: Ringtone? = null
+    private var oldRingVolume: Int? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -137,6 +138,11 @@ class CallService : Service() {
         val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (audio.ringerMode == AudioManager.RINGER_MODE_SILENT) return
         if (audio.ringerMode == AudioManager.RINGER_MODE_NORMAL) {
+            // Ring at full volume, then put the person's setting back
+            runCatching {
+                if (oldRingVolume == null) oldRingVolume = audio.getStreamVolume(AudioManager.STREAM_RING)
+                audio.setStreamVolume(AudioManager.STREAM_RING, audio.getStreamMaxVolume(AudioManager.STREAM_RING), 0)
+            }
             val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
             ringtone = RingtoneManager.getRingtone(this, uri)?.apply {
                 audioAttributes = AudioAttributes.Builder()
@@ -154,6 +160,11 @@ class CallService : Service() {
     private fun stopRinging() {
         ringtone?.stop()
         ringtone = null
+        oldRingVolume?.let { volume ->
+            val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            runCatching { audio.setStreamVolume(AudioManager.STREAM_RING, volume, 0) }
+        }
+        oldRingVolume = null
         @Suppress("DEPRECATION")
         (getSystemService(Context.VIBRATOR_SERVICE) as Vibrator).cancel()
     }

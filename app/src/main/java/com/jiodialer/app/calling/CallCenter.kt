@@ -30,6 +30,7 @@ object CallCenter {
         if (ready) return
         ready = true
         storage = DialerStorage(app)
+        storage.removeDemoData()
         recents = MutableStateFlow(storage.loadRecents())
         sipEngine = SipEngine(
             context = app,

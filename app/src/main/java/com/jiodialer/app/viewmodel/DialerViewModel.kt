@@ -8,6 +8,7 @@ import com.jiodialer.app.calling.CallCenter
 import com.jiodialer.app.calling.CallManager
 import com.jiodialer.app.contacts.ContactExporter
 import com.jiodialer.app.contacts.ContactImporter
+import com.jiodialer.app.contacts.PhoneSync
 import com.jiodialer.app.model.ActiveCallState
 import com.jiodialer.app.model.CallDirection
 import com.jiodialer.app.model.CallLogItem
@@ -280,6 +281,23 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** Runs each time the app comes to the screen. */
+    fun syncFromPhone() {
+        viewModelScope.launch {
+            runCatching {
+                val app = getApplication<Application>()
+                val merged = withContext(Dispatchers.IO) { PhoneSync.contacts(app, _contacts.value) }
+                _contacts.value = merged
+                storage.saveContacts(merged)
+                val history = withContext(Dispatchers.IO) {
+                    PhoneSync.recents(app, _recents.value, merged, storage.historyClearedAt)
+                }
+                _recents.value = history
+                storage.saveRecents(history)
+            }
+        }
+    }
+
     fun syncAndroidPhonebook() {
         viewModelScope.launch {
             val imported = withContext(Dispatchers.IO) {
@@ -326,6 +344,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun clearCallHistory() {
+        storage.historyClearedAt = System.currentTimeMillis()
         _recents.value = emptyList()
         storage.saveRecents(emptyList())
         emitToast("Call history cleared")

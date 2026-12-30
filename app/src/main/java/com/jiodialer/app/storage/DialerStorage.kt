@@ -143,23 +143,22 @@ class DialerStorage(context: Context) {
         prefs.edit().putString(KEY_SIP_CONFIG, o.toString()).apply()
     }
 
-    private fun defaultContacts(): List<Contact> = listOf(
-        Contact("c-1", "Papa", "+919876543210", favorite = true, label = "Phone"),
-        Contact("c-2", "Aarav Home", "+919876543211", favorite = true, label = "India"),
-        Contact("c-3", "Riya Didi", "+919876543212", favorite = true, label = "Phone"),
-        Contact("c-4", "Karan Bro", "+919876543213", favorite = true, label = "Phone"),
-        Contact("c-5", "Neha Office", "+919876543214", favorite = false, label = "India"),
-        Contact("c-6", "JioFiber Support", "18008969999", favorite = false, label = "Toll-free")
-    )
+    private fun defaultContacts(): List<Contact> = emptyList()
 
-    private fun defaultRecents(): List<CallLogItem> {
-        val now = System.currentTimeMillis()
-        return listOf(
-            CallLogItem("r-1", "c-1", "Papa", "+919876543210", CallDirection.OUTGOING, now - 11 * 60_000L, true, false, "Phone"),
-            CallLogItem("r-2", "c-2", "Aarav Home", "+919876543211", CallDirection.OUTGOING, now - 15 * 60_000L, false, false, "India"),
-            CallLogItem("r-3", "c-3", "Riya Didi", "+919876543212", CallDirection.MISSED, now - 59 * 60_000L, true, false, "India"),
-            CallLogItem("r-4", "c-6", "1800 896 9999", "18008969999", CallDirection.OUTGOING, now - 150 * 60_000L, false, false, "India")
-        )
+    private fun defaultRecents(): List<CallLogItem> = emptyList()
+
+    var historyClearedAt: Long
+        get() = prefs.getLong("history_cleared_at", 0L)
+        set(value) = prefs.edit().putLong("history_cleared_at", value).apply()
+
+    /** Removes the sample entries that earlier versions saved. */
+    fun removeDemoData() {
+        if (prefs.getBoolean("demo_removed", false)) return
+        val contactIds = (1..6).map { "c-$it" }.toSet()
+        val recentIds = (1..4).map { "r-$it" }.toSet()
+        saveContacts(loadContacts().filterNot { it.id in contactIds })
+        saveRecents(loadRecents().filterNot { it.id in recentIds })
+        prefs.edit().putBoolean("demo_removed", true).apply()
     }
 
     companion object {
