@@ -39,6 +39,8 @@ jobs:
           # The AMR source uses the old "register" keyword, which C++17 rejects by default
           sed -i '/^project(OPENCOREAMR)/a add_compile_options(-Wno-register)' external/opencore-amr/CMakeLists.txt
           grep -q 'add_compile_options(-Wno-register)' external/opencore-amr/CMakeLists.txt
+          # Teach the AMR plugin the bandwidth-efficient layout that phone networks commonly use
+          python3 "$GITHUB_WORKSPACE/amr-patch/patch_msamr.py" msamr
           cmake --preset=android-sdk -B build \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DLINPHONESDK_ANDROID_ARCHS="arm64, armv7" \
