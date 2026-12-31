@@ -100,7 +100,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     private fun autoFillJioFiberSip(host: String, port: Int) {
         val current = _sipConfig.value
         if (current.username.isNotBlank() && current.password.isNotBlank()) {
-            sipEngine.register(current)
+            if (!sipEngine.register(current)) {
+                val (state, message) = CallCenter.registration.value
+                wifiDetector.updateSipRegistrationState(state, message)
+            }
             return
         }
         val updated = current.copy(
@@ -360,8 +363,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         _sipConfig.value = config
         storage.saveSipConfig(config)
         if (config.username.isNotBlank() && config.password.isNotBlank()) {
-            sipEngine.register(config)
-            emitToast("SIP saved & registering over ${config.transport}...")
+            if (sipEngine.register(config, userInitiated = true)) {
+                emitToast("SIP saved & registering over ${config.transport}...")
+            }
         } else {
             emitToast("SIP settings saved")
         }

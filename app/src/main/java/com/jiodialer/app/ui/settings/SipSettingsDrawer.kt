@@ -133,8 +133,7 @@ fun SipSettingsDrawer(
                             val result = JioAutoProvisioner.submitOtp(
                                 gatewayIp = pending.gatewayIp,
                                 otp = otpInput,
-                                sessionCookie = pending.sessionCookie,
-                                deviceMac = pending.deviceMac
+                                sessionCookie = pending.sessionCookie
                             )
                             isAutoFilling = false
                             when (result) {

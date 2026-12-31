@@ -15,6 +15,7 @@ import java.net.Socket
 import java.net.URL
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import java.util.UUID
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
@@ -35,8 +36,7 @@ sealed class ProvisionResult {
     data class OtpRequired(
         val gatewayIp: String,
         val maskedPhone: String,
-        val sessionCookie: String,
-        val deviceMac: String
+        val sessionCookie: String
     ) : ProvisionResult()
     data class Error(val message: String) : ProvisionResult()
 }
@@ -109,8 +109,7 @@ object JioAutoProvisioner {
                 return@withContext ProvisionResult.OtpRequired(
                     gatewayIp = gateway,
                     maskedPhone = maskedPhone,
-                    sessionCookie = cookie,
-                    deviceMac = mac
+                    sessionCookie = cookie
                 )
             }
 
@@ -123,12 +122,11 @@ object JioAutoProvisioner {
     suspend fun submitOtp(
         gatewayIp: String,
         otp: String,
-        sessionCookie: String,
-        deviceMac: String
+        sessionCookie: String
     ): ProvisionResult = withContext(Dispatchers.IO) {
         val cleanOtp = otp.trim()
-        if (cleanOtp.isEmpty()) {
-            return@withContext ProvisionResult.Error("Please enter the OTP sent to your Jio number.")
+        if (cleanOtp.isEmpty() || cleanOtp.any { it !in '0'..'9' }) {
+            return@withContext ProvisionResult.Error("Enter the numeric OTP sent to your registered Jio mobile number.")
         }
 
         val url = "https://$gatewayIp:$PROVISION_PORT/?OTP=$cleanOtp"
@@ -147,11 +145,11 @@ object JioAutoProvisioner {
             conn.disconnect()
 
             if (code == 200 && body.contains("userpwd", ignoreCase = true)) {
-                val parsed = parseProvisioningXml(body, gatewayIp, deviceMac)
+                val parsed = parseProvisioningXml(body, gatewayIp)
                 return@withContext if (parsed != null) {
                     ProvisionResult.Success(parsed)
                 } else {
-                    ProvisionResult.Error("OTP accepted, but SIP config XML was incomplete.")
+                    ProvisionResult.Error("Jio did not return a complete approved SIP configuration. Check voice activation in MyJio.")
                 }
             }
 
@@ -164,7 +162,7 @@ object JioAutoProvisioner {
     private fun parseProvisioningXml(
         xml: String,
         gatewayIp: String,
-        deviceMac: String
+        deviceMac: String? = null
     ): ProvisionedSip? {
         var realm = ""
         var username = ""
@@ -193,8 +191,16 @@ object JioAutoProvisioner {
         val cleanServer = realm.ifBlank { "ue.wln.ims.jio.com" }
         val cleanUser = username.substringBefore("@")
             .let { if (it.startsWith("+")) it else "+$it" }
-        val macHex = deviceMac.replace(":", "").uppercase()
-        val finalUuid = "00000000-0000-1000-8000-0000${macHex.takeLast(8)}"
+        val finalUuid = if (deviceMac == null) {
+            // An OTP-approved identity belongs to the router's verified response.
+            val approved = uuid.trim().removeSurrounding("<", ">").removePrefix("urn:uuid:")
+            val canonical = runCatching { UUID.fromString(approved).toString() }.getOrNull()
+            if (canonical == null || !canonical.equals(approved, ignoreCase = true)) return null
+            approved
+        } else {
+            val macHex = deviceMac.replace(":", "").uppercase()
+            "00000000-0000-1000-8000-0000${macHex.takeLast(8)}"
+        }
 
         return ProvisionedSip(
             gatewayIp = gatewayIp,

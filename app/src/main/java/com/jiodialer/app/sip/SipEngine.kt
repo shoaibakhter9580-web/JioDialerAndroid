@@ -81,6 +81,7 @@ class SipEngine(
     private var outgoingAttempt: OutgoingAttempt? = null
     private var lastConfig: SipConfig? = null
     private var isRegistering = false
+    private var registrationDenied = false
     private var speakerRequested = false
     private var previousOutput: AudioDevice? = null
 
@@ -159,6 +160,7 @@ class SipEngine(
         ) {
             when (state) {
                 RegistrationState.Ok -> {
+                    registrationDenied = false
                     isRegistering = false
                     isRegistered = true
                     onRegistrationChanged(SipRegState.REGISTERED, "Connected")
@@ -171,7 +173,14 @@ class SipEngine(
                 RegistrationState.Failed -> {
                     isRegistering = false
                     isRegistered = false
-                    onRegistrationChanged(SipRegState.FAILED, message.ifBlank { "Registration failed" })
+                    registrationDenied = isJioAccount &&
+                        (account.errorInfo?.protocolCode == 403 || message.contains("whitelist", ignoreCase = true))
+                    val detail = if (registrationDenied) {
+                        "Jio denied registration. Verify voice service in MyJio or JioJoin, then reconnect."
+                    } else {
+                        message.ifBlank { "Registration failed" }
+                    }
+                    onRegistrationChanged(SipRegState.FAILED, detail)
                 }
                 else -> {
                     isRegistering = false
@@ -260,6 +269,8 @@ class SipEngine(
                     }
                     copyReport(code)
                     val label = when {
+                        code == 403 && attempt != null && isJioAccount ->
+                            "Call failed: Jio refused this call. Check device verification and voice registration."
                         code == 484 -> "Call failed: address incomplete. Check the full number and STD code."
                         attempt != null && code in listOf(486, 600) -> "Call failed: the person is busy"
                         attempt != null && code == 480 -> "Call failed: the person is temporarily unavailable"
@@ -377,7 +388,7 @@ class SipEngine(
         toneGenerator = runCatching { ToneGenerator(AudioManager.STREAM_DTMF, 75) }.getOrNull()
     }
 
-    fun register(config: SipConfig): Boolean {
+    fun register(config: SipConfig, userInitiated: Boolean = false): Boolean {
         if (config.username.isBlank() || config.password.isBlank()) {
             onRegistrationChanged(SipRegState.IDLE, "Enter SIP username & password in menu")
             return false
@@ -385,7 +396,11 @@ class SipEngine(
 
         // Never re-register during a call, or again when nothing changed
         if (trackedCall != null || outgoingAttempt != null) return true
-        if (config == lastConfig && (isRegistered || isRegistering)) return true
+        if (config == lastConfig) {
+            if (registrationDenied && !userInitiated) return false
+            if (isRegistered || isRegistering) return true
+        }
+        registrationDenied = false
         lastConfig = config
 
         val id = config.uuid.trim().removePrefix("<").removeSuffix(">").removePrefix("urn:uuid:")
