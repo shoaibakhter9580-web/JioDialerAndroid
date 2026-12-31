@@ -22,13 +22,13 @@ jobs:
           gradle-version: '8.7'
 
       # The calling library takes hours to compile, so it is saved here and reused next time.
-      # It is rebuilt only when the files in amr-patch change.
+      # It is rebuilt only when the files in amr-format-fix/amr-patch change.
       - name: Restore the saved calling library
         id: sdkcache
         uses: actions/cache@v4
         with:
           path: ~/sdk-aar
-          key: linphone-sdk-amr-5.4.130-${{ hashFiles('amr-patch/**') }}
+          key: linphone-sdk-amr-5.4.130-${{ hashFiles('amr-format-fix/amr-patch/**') }}
 
       - name: Install build tools
         if: steps.sdkcache.outputs.cache-hit != 'true'
@@ -51,7 +51,7 @@ jobs:
           sed -i '/^project(OPENCOREAMR)/a add_compile_options(-Wno-register)' external/opencore-amr/CMakeLists.txt
           grep -q 'add_compile_options(-Wno-register)' external/opencore-amr/CMakeLists.txt
           # Teach the AMR plugin the bandwidth-efficient layout that phone networks commonly use
-          python3 "$GITHUB_WORKSPACE/amr-patch/patch_msamr.py" msamr
+          python3 "$GITHUB_WORKSPACE/amr-format-fix/amr-patch/patch_msamr.py" msamr
           cmake --preset=android-sdk -B build \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DLINPHONESDK_ANDROID_ARCHS="arm64, armv7" \
