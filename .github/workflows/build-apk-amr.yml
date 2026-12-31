@@ -21,13 +21,24 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      # The calling library takes hours to compile, so it is saved here and reused next time.
+      # It is rebuilt only when the files in amr-patch change.
+      - name: Restore the saved calling library
+        id: sdkcache
+        uses: actions/cache@v4
+        with:
+          path: ~/sdk-aar
+          key: linphone-sdk-amr-5.4.130-${{ hashFiles('amr-patch/**') }}
+
       - name: Install build tools
+        if: steps.sdkcache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build yasm nasm doxygen python3-pip
           pip3 install pystache six --break-system-packages
 
       - name: Build Linphone SDK with AMR-NB and AMR-WB
+        if: steps.sdkcache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.1.12297006" > /dev/null || true
@@ -48,6 +59,10 @@ jobs:
             -DENABLE_NON_FREE_FEATURES=ON \
             -DENABLE_AMRNB=ON -DENABLE_AMRWB=ON
           cmake --build build --parallel 2 2>&1 | tee "$RUNNER_TEMP/sdk-build.log"
+          aar=$(find "$RUNNER_TEMP/sdk/build" -name 'linphone-sdk-android-release.aar' | head -1)
+          test -n "$aar"
+          mkdir -p ~/sdk-aar
+          cp "$aar" ~/sdk-aar/linphone-sdk-amr.aar
 
       - name: Save the build log if something failed
         if: failure()
@@ -60,9 +75,8 @@ jobs:
       - name: Copy AAR into the app
         run: |
           mkdir -p app/libs
-          aar=$(find "$RUNNER_TEMP/sdk/build" -name 'linphone-sdk-android-release.aar' | head -1)
-          test -n "$aar"
-          cp "$aar" app/libs/linphone-sdk-amr.aar
+          test -f ~/sdk-aar/linphone-sdk-amr.aar
+          cp ~/sdk-aar/linphone-sdk-amr.aar app/libs/linphone-sdk-amr.aar
 
       - name: Build APK
         run: gradle assembleDebug --stacktrace
