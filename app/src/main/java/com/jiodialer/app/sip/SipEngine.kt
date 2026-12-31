@@ -268,7 +268,10 @@ class SipEngine(
                         }
                     }
                     copyReport(code)
+                    val noAmr = core?.audioPayloadTypes?.none { it.mimeType.uppercase() in amrCodecs } == true
                     val label = when {
+                        code == 488 && attempt != null && isJioAccount && noAmr ->
+                            "Call failed: this APK has no AMR voice format, so Jio refuses the call. Install the APK from Build APK with AMR."
                         code == 403 && attempt != null && isJioAccount ->
                             "Call failed: Jio refused this call. Check device verification and voice registration."
                         code == 484 -> "Call failed: address incomplete. Check the full number and STD code."
@@ -509,6 +512,9 @@ class SipEngine(
         val attempt = OutgoingAttempt(normalizedNumber, ArrayDeque(fallbacks))
         outgoingAttempt = attempt
         resetReport()
+        // Shown at the top of the call report, so it is clear which voice formats this APK has
+        audioInfo += "\nAPK voice formats: ${c.audioPayloadTypes.map { it.mimeType }.distinct().joinToString()}" +
+            "\nAMR in this APK: ${availableAmr.isNotEmpty()}"
         configureAudioCodecs(c, firstOffer)
         if (invite(normalizedNumber) || attempt.retryAfterRelease != null) return true
         outgoingAttempt = null
