@@ -1,0 +1,90 @@
+name: Build APK with AMR
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [build/airfiber-codec-fallback]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      # The calling library takes hours to compile, so it is saved here and reused next time.
+      # It is rebuilt only when the files in amr-patch change.
+      - name: Restore the saved calling library
+        id: sdkcache
+        uses: actions/cache@v4
+        with:
+          path: ~/sdk-aar
+          key: linphone-sdk-amr-5.4.130-${{ hashFiles('amr-patch/**') }}
+
+      - name: Install build tools
+        if: steps.sdkcache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build yasm nasm doxygen python3-pip
+          pip3 install pystache six --break-system-packages
+
+      - name: Build Linphone SDK with AMR-NB and AMR-WB
+        if: steps.sdkcache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.1.12297006" > /dev/null || true
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+          git clone --branch 5.4.130 --depth 1 --recurse-submodules --shallow-submodules \
+            https://gitlab.linphone.org/BC/public/linphone-sdk.git "$RUNNER_TEMP/sdk"
+          cd "$RUNNER_TEMP/sdk"
+          # The AMR source uses the old "register" keyword, which C++17 rejects by default
+          sed -i '/^project(OPENCOREAMR)/a add_compile_options(-Wno-register)' external/opencore-amr/CMakeLists.txt
+          grep -q 'add_compile_options(-Wno-register)' external/opencore-amr/CMakeLists.txt
+          # Teach the AMR plugin the bandwidth-efficient layout that phone networks commonly use
+          python3 "$GITHUB_WORKSPACE/amr-patch/patch_msamr.py" msamr
+          cmake --preset=android-sdk -B build \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DLINPHONESDK_ANDROID_ARCHS="arm64, armv7" \
+            -DENABLE_VIDEO=OFF -DENABLE_DOC=OFF \
+            -DENABLE_NON_FREE_FEATURES=ON \
+            -DENABLE_AMRNB=ON -DENABLE_AMRWB=ON
+          cmake --build build --parallel 2 2>&1 | tee "$RUNNER_TEMP/sdk-build.log"
+          aar=$(find "$RUNNER_TEMP/sdk/build" -name 'linphone-sdk-android-release.aar' | head -1)
+          test -n "$aar"
+          mkdir -p ~/sdk-aar
+          cp "$aar" ~/sdk-aar/linphone-sdk-amr.aar
+
+      - name: Save the build log if something failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-build-log
+          path: ${{ runner.temp }}/sdk-build.log
+          if-no-files-found: ignore
+
+      - name: Copy AAR into the app
+        run: |
+          mkdir -p app/libs
+          test -f ~/sdk-aar/linphone-sdk-amr.aar
+          cp ~/sdk-aar/linphone-sdk-amr.aar app/libs/linphone-sdk-amr.aar
+
+      - name: Build APK
+        run: gradle assembleDebug --stacktrace
+
+      - name: Check that AMR is inside the APK
+        run: unzip -l app/build/outputs/apk/debug/app-debug.apk | grep libmsamr
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Phone-Dialer-AMR-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
