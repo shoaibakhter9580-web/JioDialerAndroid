@@ -89,5 +89,6 @@ data class ActiveCallState(
     val isIncoming: Boolean = false,
     val isRinging: Boolean = false,
     val isHoldChanging: Boolean = false,
-    val id: String = java.util.UUID.randomUUID().toString()
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val audioCodec: String? = null
 )

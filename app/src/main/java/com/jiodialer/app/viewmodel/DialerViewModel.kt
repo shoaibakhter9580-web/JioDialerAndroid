@@ -16,10 +16,9 @@ import com.jiodialer.app.model.Contact
 import com.jiodialer.app.model.DialerTab
 import com.jiodialer.app.model.HomeFilter
 import com.jiodialer.app.model.SipConfig
+import com.jiodialer.app.model.SipRegState
 import com.jiodialer.app.model.WifiSipStatus
-import com.jiodialer.app.sip.JioAutoProvisioner
 import com.jiodialer.app.sip.JioWifiDetector
-import com.jiodialer.app.sip.ProvisionResult
 import com.jiodialer.app.sip.SipEngine
 import com.jiodialer.app.storage.DialerStorage
 import com.jiodialer.app.utils.PhoneFormat
@@ -106,33 +105,26 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
+        val defaults = SipConfig()
+        val keepProxy = !current.autoFilled && current.outboundProxy.isNotBlank() &&
+            current.outboundProxy != defaults.outboundProxy
         val updated = current.copy(
-            sipServer = "ue.wln.ims.jio.com",
-            outboundProxy = "$host:$port",
-            transport = "TLS",
-            autoFilled = true
+            sipServer = if (current.sipServer == defaults.sipServer || current.sipServer.isBlank()) {
+                "ue.wln.ims.jio.com"
+            } else {
+                current.sipServer
+            },
+            outboundProxy = if (keepProxy) current.outboundProxy else "$host:$port",
+            autoFilled = !keepProxy
         )
-        _sipConfig.value = updated
-        storage.saveSipConfig(updated)
-
-        viewModelScope.launch {
-            val result = JioAutoProvisioner.autoDetectAndFetch(getApplication())
-            if (result is ProvisionResult.Success) {
-                val filled = _sipConfig.value.copy(
-                    sipServer = result.sip.sipServer,
-                    outboundProxy = result.sip.outboundProxy,
-                    transport = "TLS",
-                    username = result.sip.username,
-                    password = result.sip.password,
-                    uuid = result.sip.uuid,
-                    autoFilled = true
-                )
-                _sipConfig.value = filled
-                storage.saveSipConfig(filled)
-                sipEngine.register(filled)
-                emitToast("Auto-filled JioFiber/AirFiber SIP")
-            }
+        if (updated != current) {
+            _sipConfig.value = updated
+            storage.saveSipConfig(updated)
         }
+        wifiDetector.updateSipRegistrationState(
+            SipRegState.IDLE,
+            "Jio Wi-Fi detected • Enter your approved SIP username and password to connect"
+        )
     }
 
     fun selectTab(tab: DialerTab) {

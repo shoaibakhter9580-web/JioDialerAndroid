@@ -6,6 +6,7 @@ import android.content.Context
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -75,7 +76,7 @@ class SipEngine(
     val isPreparingIncomingCall: Boolean
         get() = incomingSetup?.presented == false
     private val amrCodecs = listOf("AMR-WB", "AMR")
-    private val preferredCodecs = amrCodecs + listOf("PCMA", "PCMU")
+    private val preferredCodecs = listOf("EVS") + amrCodecs + listOf("PCMA", "PCMU")
     private val isJioAccount: Boolean
         get() = lastConfig?.sipServer?.trim()?.endsWith(".ims.jio.com", ignoreCase = true) == true
     private var outgoingAttempt: OutgoingAttempt? = null
@@ -85,6 +86,7 @@ class SipEngine(
     private var speakerRequested = false
     private var previousOutput: AudioDevice? = null
 
+    var onAudioCodecChanged: (String) -> Unit = {}
     var onReport: (String) -> Unit = {}
     var onIncomingCall: (number: String, name: String) -> Unit = { _, _ -> }
     var onMissedDuringSetup: (number: String, name: String) -> Unit = { _, _ -> }
@@ -226,6 +228,13 @@ class SipEngine(
                 if (speakerRequested) setSpeaker(true)
                 call.currentParams.usedAudioPayloadType?.let {
                     audioInfo = "codec: ${it.mimeType}/${it.clockRate} fmtp=${it.recvFmtp}"
+                    onAudioCodecChanged(when (val codec = it.mimeType.uppercase()) {
+                        "AMR-WB" -> "AMR-WB · HD Voice"
+                        "AMR" -> "AMR · Standard Voice"
+                        "PCMA" -> "G.711 A-law"
+                        "PCMU" -> "G.711 μ-law"
+                        else -> codec
+                    })
                 }
             }
             when (state) {
@@ -310,9 +319,25 @@ class SipEngine(
         }
     }
 
-    private fun configureAudioCodecs(target: Core?, codecs: Collection<String>) {
-        target?.audioPayloadTypes?.forEach { payload ->
-            payload.enable(payload.mimeType.uppercase() in codecs)
+    private fun configureAudioCodecs(target: Core?, codecs: List<String>) {
+        val c = target ?: return
+        val priority = codecs.withIndex().associate { it.value to it.index }
+        val ordered = c.audioPayloadTypes
+            .sortedBy { priority[it.mimeType.uppercase()] ?: Int.MAX_VALUE }
+        c.setAudioPayloadTypes(ordered.toTypedArray())
+        c.audioPayloadTypes.forEach { payload ->
+            payload.enable(payload.mimeType.uppercase() in priority)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun outgoingCodecPriority(): List<String> {
+        val wifi = appContext.getSystemService(WifiManager::class.java)
+        val rssi = runCatching { wifi?.connectionInfo?.rssi }.getOrNull()
+        return when (rssi ?: 0) {
+            in -60..-1 -> preferredCodecs
+            in -126..-75 -> listOf("AMR", "AMR-WB", "EVS", "PCMA", "PCMU")
+            else -> amrCodecs + listOf("EVS", "PCMA", "PCMU")
         }
     }
 
@@ -378,10 +403,6 @@ class SipEngine(
             // Keep headroom for loud speech on both the microphone and playback.
             created.playbackGainDb = 0f
             created.micGainDb = 0f
-            val priority = preferredCodecs.withIndex().associate { it.value to it.index }
-            val orderedPayloads = created.audioPayloadTypes
-                .sortedBy { priority[it.mimeType.uppercase()] ?: Int.MAX_VALUE }
-            created.setAudioPayloadTypes(orderedPayloads.toTypedArray())
             configureAudioCodecs(created, preferredCodecs)
             core = created
         } catch (_: Throwable) {
@@ -503,18 +524,19 @@ class SipEngine(
         if (trackedCall != null || outgoingAttempt != null) return false
 
         val enabled = c.audioPayloadTypes.filter { it.enabled() }.map { it.mimeType.uppercase() }.toSet()
-        val available = preferredCodecs.filter { it in enabled }
+        val priority = if (isJioAccount) outgoingCodecPriority() else preferredCodecs
+        val available = priority.filter { it in enabled }
         if (available.isEmpty()) return false
 
-        val availableAmr = amrCodecs.filter { it in enabled }
-        val firstOffer = if (isJioAccount && availableAmr.isNotEmpty()) availableAmr else available
+        val imsCodecs = available.filter { it == "EVS" || it in amrCodecs }
+        val firstOffer = if (isJioAccount && imsCodecs.isNotEmpty()) imsCodecs else available
         val fallbacks = available.filter { listOf(it) != firstOffer }
         val attempt = OutgoingAttempt(normalizedNumber, ArrayDeque(fallbacks))
         outgoingAttempt = attempt
         resetReport()
         // Shown at the top of the call report, so it is clear which voice formats this APK has
         audioInfo += "\nAPK voice formats: ${c.audioPayloadTypes.map { it.mimeType }.distinct().joinToString()}" +
-            "\nAMR in this APK: ${availableAmr.isNotEmpty()}"
+            "\nInitial audio offer: ${firstOffer.joinToString()}"
         configureAudioCodecs(c, firstOffer)
         if (invite(normalizedNumber) || attempt.retryAfterRelease != null) return true
         outgoingAttempt = null

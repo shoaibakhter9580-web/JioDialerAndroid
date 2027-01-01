@@ -46,6 +46,7 @@ object CallCenter {
             onCallLogged = { name, phone, contactId, direction -> log(name, phone, contactId, direction) },
             onToast = { Toast.makeText(app, it, Toast.LENGTH_LONG).show() }
         )
+        sipEngine.onAudioCodecChanged = callManager::handleSipCodec
         sipEngine.onIncomingCall = { number, name ->
             val normalized = PhoneFormat.normalizeIndianNumber(number)
             val contact = storage.loadContacts().firstOrNull {

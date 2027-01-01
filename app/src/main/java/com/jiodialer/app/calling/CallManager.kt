@@ -68,6 +68,11 @@ class CallManager(
         }
     }
 
+    fun handleSipCodec(codec: String) {
+        val current = _activeCall.value ?: return
+        _activeCall.value = current.copy(audioCodec = codec)
+    }
+
     fun handleIncoming(rawNumber: String, name: String) {
         val number = PhoneFormat.normalizeIndianNumber(rawNumber).ifBlank { rawNumber }
         _activeCall.value = ActiveCallState(

@@ -85,6 +85,14 @@ fun CallOverlayScreen(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
                 )
             }
+            call.audioCodec?.let { codec ->
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = codec,
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 13.sp
+                )
+            }
             Spacer(Modifier.height(18.dp))
             ContactAvatar(name = call.name, size = 94.dp, fontSize = 38, photoUri = photoUri)
             Spacer(Modifier.height(14.dp))
