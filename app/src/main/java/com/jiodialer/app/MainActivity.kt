@@ -256,7 +256,9 @@ private fun JioDialerApp(viewModel: DialerViewModel) {
                     contactCount = contacts.size,
                     onSaveSip = { viewModel.saveAndRegisterSip(it) },
                     onFindAirFiberProxy = viewModel::findAirFiberProxy,
-                    onImportSip = { sipProfileLauncher.launch(arrayOf("application/json", "text/plain")) },
+                    onImportSip = {
+                        sipProfileLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+                    },
                     onImportContacts = {
                         importFileLauncher.launch(arrayOf("*/*"))
                     },

@@ -275,6 +275,11 @@ fun SipSettingsDrawer(
                             enabled = !isAutoFilling,
                             onClick = {
                                 if (sipConfig.username.isNotBlank() && sipConfig.password.isNotBlank()) {
+                                    sipServer = sipConfig.sipServer
+                                    outboundProxy = sipConfig.outboundProxy
+                                    transport = sipConfig.transport
+                                    username = sipConfig.username
+                                    password = sipConfig.password
                                     autoFillStatus = null
                                     onSaveSip(sipConfig.copy(callMode = callMode))
                                 } else {
@@ -289,7 +294,7 @@ fun SipSettingsDrawer(
                                             autoFillStatus = when {
                                                 proxy == null -> "Server and TLS filled. SIP proxy on port 5068 could not be reached on this Wi-Fi."
                                                 username.isBlank() || password.isBlank() ->
-                                                    "SIP network settings filled. Enter your Jio-approved SIP username and password."
+                                                    "SIP network settings filled. Import a Jio-approved SIP profile to fill both credentials."
                                                 else -> "SIP network settings filled. Tap Save & Connect."
                                             }
                                         } finally {
