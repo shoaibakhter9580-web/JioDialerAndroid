@@ -1,5 +1,6 @@
 package com.jiodialer.app.ui.settings
 
+import android.net.ConnectivityManager
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -31,6 +33,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -52,6 +56,8 @@ import com.jiodialer.app.model.CallRouteMode
 import com.jiodialer.app.model.SipConfig
 import com.jiodialer.app.model.SipRegState
 import com.jiodialer.app.model.WifiSipStatus
+import com.jiodialer.app.sip.JioAutoProvisioner
+import com.jiodialer.app.sip.JioProvisioningException
 import com.jiodialer.app.sip.JioWifiDetector
 import com.jiodialer.app.ui.theme.DialerColors
 import kotlinx.coroutines.launch
@@ -69,7 +75,11 @@ fun SipSettingsDrawer(
     onClearRecents: () -> Unit,
     onClose: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val provisioner = remember(context) {
+        JioAutoProvisioner(context.getSystemService(ConnectivityManager::class.java))
+    }
 
     var sipServer by remember { mutableStateOf(sipConfig.sipServer) }
     var outboundProxy by remember { mutableStateOf(sipConfig.outboundProxy) }
@@ -80,6 +90,13 @@ fun SipSettingsDrawer(
 
     var isAutoFilling by remember { mutableStateOf(false) }
     var autoFillStatus by remember { mutableStateOf<String?>(null) }
+    var showSetup by remember { mutableStateOf(false) }
+    var setupBusy by remember { mutableStateOf(false) }
+    var setupError by remember { mutableStateOf<String?>(null) }
+    var deviceMac by remember { mutableStateOf("") }
+    var certificatePin by remember { mutableStateOf("") }
+    var otp by remember { mutableStateOf("") }
+    var otpSession by remember { mutableStateOf<JioAutoProvisioner.OtpSession?>(null) }
 
     LaunchedEffect(sipConfig.sipServer, sipConfig.outboundProxy, sipConfig.transport) {
         sipServer = sipConfig.sipServer
@@ -98,6 +115,87 @@ fun SipSettingsDrawer(
         wifiStatus.sipRegState == SipRegState.REGISTERED -> DialerColors.OnlineGreen
         wifiStatus.isWifiConnected -> DialerColors.WarnAmber
         else -> DialerColors.TextMuted
+    }
+
+    if (showSetup) {
+        val session = otpSession
+        val closeSetup = {
+            showSetup = false
+            setupError = null
+            otpSession = null
+            otp = ""
+        }
+        AlertDialog(
+            onDismissRequest = { if (!setupBusy) closeSetup() },
+            title = { Text("Verify Jio SIP setup") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (session == null) {
+                        Text("Use the MAC address shown in Android Wi-Fi details for this network.")
+                        OutlinedTextField(
+                            value = deviceMac,
+                            onValueChange = { deviceMac = it },
+                            label = { Text("Wi-Fi MAC address") },
+                            singleLine = true,
+                            enabled = !setupBusy
+                        )
+                        OutlinedTextField(
+                            value = certificatePin,
+                            onValueChange = { certificatePin = it },
+                            label = { Text("Router certificate SHA-256") },
+                            supportingText = { Text("Optional. Use a fingerprint you verified with Jio or your router administrator.") },
+                            singleLine = true,
+                            enabled = !setupBusy
+                        )
+                    } else {
+                        Text(session.maskedPhone?.let { "Enter the Jio OTP sent to $it." }
+                            ?: "Enter the Jio OTP sent to the registered number.")
+                        OutlinedTextField(
+                            value = otp,
+                            onValueChange = { otp = it },
+                            label = { Text("Jio OTP") },
+                            singleLine = true,
+                            enabled = !setupBusy,
+                            visualTransformation = PasswordVisualTransformation()
+                        )
+                    }
+                    setupError?.let { Text(it, color = DialerColors.DangerRed) }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !setupBusy && if (session == null) deviceMac.isNotBlank() else otp.isNotBlank(),
+                    onClick = {
+                        setupBusy = true
+                        setupError = null
+                        scope.launch {
+                            try {
+                                if (session == null) {
+                                    otpSession = provisioner.sendOtp(deviceMac, certificatePin)
+                                } else {
+                                    val profile = provisioner.verifyOtp(session, otp)
+                                    sipServer = profile.sipServer
+                                    outboundProxy = profile.outboundProxy
+                                    transport = profile.transport
+                                    username = profile.username
+                                    password = profile.password
+                                    onSaveSip(profile.copy(callMode = callMode))
+                                    autoFillStatus = null
+                                    closeSetup()
+                                }
+                            } catch (e: JioProvisioningException) {
+                                setupError = e.message
+                            } finally {
+                                setupBusy = false
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (setupBusy) "Please wait…" else if (session == null) "Send OTP" else "Verify & fill")
+                }
+            },
+            dismissButton = { TextButton(enabled = !setupBusy, onClick = closeSetup) { Text("Cancel") } }
+        )
     }
 
     ModalDrawerSheet(
@@ -294,8 +392,11 @@ fun SipSettingsDrawer(
                                             autoFillStatus = when {
                                                 proxy == null -> "Server and TLS filled. SIP proxy on port 5068 could not be reached on this Wi-Fi."
                                                 username.isBlank() || password.isBlank() ->
-                                                    "SIP network settings filled. Import a Jio-approved SIP profile to fill both credentials."
+                                                    "SIP network settings filled. Verify with Jio to get your username and password."
                                                 else -> "SIP network settings filled. Tap Save & Connect."
+                                            }
+                                            if (proxy != null && (username.isBlank() || password.isBlank())) {
+                                                showSetup = true
                                             }
                                         } finally {
                                             isAutoFilling = false
@@ -326,6 +427,15 @@ fun SipSettingsDrawer(
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("Save & Connect", fontSize = 13.sp)
+                        }
+                    }
+                    if (username.isBlank() || password.isBlank()) {
+                        OutlinedButton(
+                            onClick = { showSetup = true },
+                            enabled = !isAutoFilling,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Verify with Jio", fontSize = 13.sp)
                         }
                     }
                     OutlinedButton(

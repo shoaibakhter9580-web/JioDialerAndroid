@@ -129,14 +129,7 @@ class JioWifiDetector(
         return if (wifi == wifiNetwork()) "$host:$DEFAULT_JIO_PORT" else null
     }
 
-    @Suppress("DEPRECATION")
-    private fun wifiNetwork(): Network? {
-        val available = listOfNotNull(connectivityManager.boundNetworkForProcess, connectivityManager.activeNetwork) +
-            connectivityManager.allNetworks
-        return available.firstOrNull {
-            connectivityManager.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        }
-    }
+    private fun wifiNetwork(): Network? = connectedWifiNetwork(connectivityManager)
 
     private suspend fun findProxy(wifi: Network, host: String, port: Int): String? =
         withContext(Dispatchers.IO) {
