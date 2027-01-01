@@ -114,7 +114,7 @@ class DialerStorage(context: Context) {
             val o = JSONObject(raw)
             SipConfig(
                 sipServer = o.optString("sipServer", "ue.win.ims.jio.com"),
-                outboundProxy = o.optString("outboundProxy", "jiofiber.local.html:5068"),
+                outboundProxy = o.optString("outboundProxy", "jiofiber.local:5068").replace("jiofiber.local.html", "jiofiber.local"),
                 transport = o.optString("transport", "TLS"),
                 username = o.optString("username", ""),
                 password = o.optString("password", ""),

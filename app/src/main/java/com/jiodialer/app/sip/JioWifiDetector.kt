@@ -20,7 +20,7 @@ import java.net.Socket
 /**
  * Native Android Wi-Fi & JioFiber Auto-Detector:
  * - Listens to Android ConnectivityManager for Wi-Fi network changes in real time.
- * - Directly probes jiofiber.local.html:5068 (TCP/TLS) right from the phone (no PC bridge needed!).
+ * - Directly probes jiofiber.local:5068 (TCP/TLS) right from the phone (no PC bridge needed!).
  * - Triggers automatic SIP field fill and Linphone registration when JioFiber Wi-Fi is detected.
  */
 class JioWifiDetector(
@@ -144,7 +144,7 @@ class JioWifiDetector(
     }
 
     companion object {
-        const val DEFAULT_JIO_HOST = "jiofiber.local.html"
+        const val DEFAULT_JIO_HOST = "jiofiber.local"
         const val DEFAULT_JIO_PORT = 5068
         const val DEFAULT_JIO_DOMAIN = "ue.win.ims.jio.com"
     }

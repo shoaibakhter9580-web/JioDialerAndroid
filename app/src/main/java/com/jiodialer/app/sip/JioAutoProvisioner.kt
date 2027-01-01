@@ -55,7 +55,7 @@ object JioAutoProvisioner {
         getActiveWifiGateway(context)?.let { candidates.add(it) }
         candidates.add("192.168.31.1")
         candidates.add("192.168.29.1")
-        candidates.add("jiofiber.local.html")
+        candidates.add("jiofiber.local")
 
         for (host in candidates) {
             if (isPortOpen(host, PROVISION_PORT, 1500)) {

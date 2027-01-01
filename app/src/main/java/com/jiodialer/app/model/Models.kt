@@ -57,7 +57,7 @@ data class CallLogItem(
 
 data class SipConfig(
     val sipServer: String = "ue.win.ims.jio.com",
-    val outboundProxy: String = "jiofiber.local.html:5068",
+    val outboundProxy: String = "jiofiber.local:5068",
     val transport: String = "TLS",
     val username: String = "",
     val password: String = "",
@@ -70,7 +70,7 @@ data class SipConfig(
 data class WifiSipStatus(
     val isWifiConnected: Boolean = false,
     val jioFiberDetected: Boolean = false,
-    val routerHost: String = "jiofiber.local.html",
+    val routerHost: String = "jiofiber.local",
     val sipRegState: SipRegState = SipRegState.IDLE,
     val message: String = "Checking Wi-Fi & JioFiber SIP..."
 )
