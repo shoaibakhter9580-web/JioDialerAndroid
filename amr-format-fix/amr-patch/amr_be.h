@@ -62,12 +62,14 @@ static int amr_be_to_oa(const uint8_t *in, int len, uint8_t *out, int outmax, co
 		pos += count;
 		o += (count + 7) / 8;
 	}
+	if ((pos + 7) / 8 != len || (pos % 8 && amr_get(in, pos, 8 - pos % 8))) return -1;
 	return size;
 }
 
 /* Input must be octet-aligned as built by the encoder. The result is never longer. */
 static int amr_oa_to_be(const uint8_t *in, int len, uint8_t *out, const int *bits) {
 	int n = 0, i, b, pos = 4, o;
+	if (!amr_is_octet_aligned(in, len, bits)) return -1;
 	memset(out, 0, (size_t)len);
 	amr_put(out, 0, 4, in[0] >> 4);
 	do {

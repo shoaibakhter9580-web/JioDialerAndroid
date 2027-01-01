@@ -22,7 +22,9 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -42,6 +44,7 @@ class CallService : Service() {
     private var silencedCallId: String? = null
     private var volumeKeys: MediaSession? = null
     private var wifiBinding: ConnectivityManager.NetworkCallback? = null
+    private var boundWifi: Network? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var connectedAt = 0L
@@ -50,6 +53,7 @@ class CallService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        keepOnWifi()
         CallCenter.init(application)
         createChannels()
         foreground(CallCenter.callManager.activeCall.value)
@@ -60,7 +64,6 @@ class CallService : Service() {
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jiodialer:sip").apply { acquire() }
 
-        keepOnWifi()
         CallCenter.registerSaved()
         silence = {
             silencedCallId = CallCenter.callManager.activeCall.value?.id
@@ -100,7 +103,10 @@ class CallService : Service() {
         IncomingConnectionService.sync(this, null)
         val connectivity = getSystemService(ConnectivityManager::class.java)
         wifiBinding?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
-        runCatching { connectivity.bindProcessToNetwork(null) }
+        if (boundWifi != null && connectivity.boundNetworkForProcess == boundWifi) {
+            runCatching { connectivity.bindProcessToNetwork(null) }
+        }
+        boundWifi = null
         stopRinging()
         scope.cancel()
         runCatching { wifiLock?.release() }
@@ -115,17 +121,38 @@ class CallService : Service() {
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .build()
+        fun bindWifi(network: Network) {
+            if (network != boundWifi && runCatching { connectivity.bindProcessToNetwork(network) }.getOrDefault(false)) {
+                boundWifi = network
+            }
+        }
+        fun selectWifi() {
+            fun isWifi(network: Network): Boolean = connectivity.getNetworkCapabilities(network)
+                ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+
+            val activeWifi = connectivity.activeNetwork?.takeIf(::isWifi)
+            @Suppress("DEPRECATION")
+            val availableWifi = activeWifi ?: connectivity.allNetworks.firstOrNull(::isWifi)
+            availableWifi?.let(::bindWifi)
+        }
+
+        // Process binding only affects sockets created after the bind. Do this
+        // before Linphone starts, even if Android selected mobile data as default.
+        selectWifi()
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                connectivity.bindProcessToNetwork(network)
+                if (boundWifi == null) bindWifi(network)
             }
 
             override fun onLost(network: Network) {
-                connectivity.bindProcessToNetwork(null)
+                if (network != boundWifi) return
+                boundWifi = null
+                runCatching { connectivity.bindProcessToNetwork(null) }
+                selectWifi()
             }
         }
         runCatching {
-            connectivity.registerNetworkCallback(request, callback)
+            connectivity.registerNetworkCallback(request, callback, Handler(Looper.getMainLooper()))
             wifiBinding = callback
         }
     }

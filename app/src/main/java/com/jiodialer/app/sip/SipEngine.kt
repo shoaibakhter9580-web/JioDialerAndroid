@@ -375,9 +375,9 @@ class SipEngine(
             // The router is reached over IPv4, so keep the voice stream on IPv4 too
             created.isIpv6Enabled = false
             created.start()
-            // Louder voice: what you hear, and what the other person hears
-            created.playbackGainDb = 6f
-            created.micGainDb = 5f
+            // Keep headroom for loud speech on both the microphone and playback.
+            created.playbackGainDb = 0f
+            created.micGainDb = 0f
             val priority = preferredCodecs.withIndex().associate { it.value to it.index }
             val orderedPayloads = created.audioPayloadTypes
                 .sortedBy { priority[it.mimeType.uppercase()] ?: Int.MAX_VALUE }
