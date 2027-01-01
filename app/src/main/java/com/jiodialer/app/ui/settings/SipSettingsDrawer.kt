@@ -65,10 +65,12 @@ import kotlinx.coroutines.launch
 @Composable
 fun SipSettingsDrawer(
     sipConfig: SipConfig,
+    suggestedSipUsername: String?,
     wifiStatus: WifiSipStatus,
     contactCount: Int,
     onSaveSip: (SipConfig) -> Unit,
     onFindAirFiberProxy: suspend () -> String?,
+    onFindAirFiberVoiceLine: suspend (String) -> String?,
     onImportSip: () -> Unit,
     onImportContacts: () -> Unit,
     onExportContacts: () -> Unit,
@@ -104,8 +106,11 @@ fun SipSettingsDrawer(
         transport = sipConfig.transport
     }
     LaunchedEffect(sipConfig.username, sipConfig.password) {
-        username = sipConfig.username
+        if (sipConfig.password.isNotBlank() || username.isBlank()) username = sipConfig.username
         password = sipConfig.password
+    }
+    LaunchedEffect(suggestedSipUsername) {
+        if (username.isBlank() && password.isBlank()) username = suggestedSipUsername.orEmpty()
     }
     LaunchedEffect(sipConfig.callMode) {
         callMode = sipConfig.callMode
@@ -388,9 +393,17 @@ fun SipSettingsDrawer(
                                             val proxy = onFindAirFiberProxy()
                                             sipServer = JioWifiDetector.DEFAULT_JIO_DOMAIN
                                             transport = "TLS"
-                                            if (proxy != null) outboundProxy = proxy
+                                            if (proxy != null) {
+                                                outboundProxy = proxy
+                                                if (username.isBlank() && password.isBlank()) {
+                                                    val line = onFindAirFiberVoiceLine(proxy)
+                                                    if (line != null && username.isBlank()) username = line
+                                                }
+                                            }
                                             autoFillStatus = when {
                                                 proxy == null -> "Server and TLS filled. SIP proxy on port 5068 could not be reached on this Wi-Fi."
+                                                username.isNotBlank() && password.isBlank() ->
+                                                    "Line number and SIP network settings filled. Verify with Jio for the password."
                                                 username.isBlank() || password.isBlank() ->
                                                     "SIP network settings filled. Verify with Jio to get your username and password."
                                                 else -> "SIP network settings filled. Tap Save & Connect."

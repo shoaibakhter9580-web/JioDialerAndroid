@@ -51,6 +51,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     private val _sipConfig = MutableStateFlow(storage.loadSipConfig())
     val sipConfig: StateFlow<SipConfig> = _sipConfig.asStateFlow()
 
+    private val _suggestedSipUsername = MutableStateFlow<String?>(null)
+    val suggestedSipUsername: StateFlow<String?> = _suggestedSipUsername.asStateFlow()
+
     private val _activeTab = MutableStateFlow(DialerTab.HOME)
     val activeTab: StateFlow<DialerTab> = _activeTab.asStateFlow()
 
@@ -125,8 +128,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         }
         wifiDetector.updateSipRegistrationState(
             SipRegState.IDLE,
-            "Jio Wi-Fi detected • Enter your approved SIP username and password to connect"
+            "Jio Wi-Fi detected • Verify with Jio to get your SIP credentials"
         )
+        if (updated.username.isBlank() && updated.password.isBlank() && !keepProxy) {
+            viewModelScope.launch {
+                val line = wifiDetector.findVoiceLine(host) ?: return@launch
+                if (_sipConfig.value == updated) _suggestedSipUsername.value = line
+            }
+        }
     }
 
     fun selectTab(tab: DialerTab) {
@@ -354,6 +363,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun saveAndRegisterSip(config: SipConfig) {
+        _suggestedSipUsername.value = null
         _sipConfig.value = config
         storage.saveSipConfig(config)
         if (config.username.isNotBlank() && config.password.isNotBlank()) {
@@ -423,6 +433,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     suspend fun findAirFiberProxy(): String? = wifiDetector.findDefaultSipProxy()
+
+    suspend fun findAirFiberVoiceLine(proxy: String): String? =
+        wifiDetector.findVoiceLine(proxy.substringBeforeLast(':'))
 
     private fun emitToast(msg: String) {
         _toastMessage.tryEmit(msg)

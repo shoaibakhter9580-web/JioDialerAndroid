@@ -18,6 +18,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.InetSocketAddress
 import java.net.Inet4Address
+import java.net.HttpURLConnection
+import java.net.URL
+import org.json.JSONObject
 
 /**
  * Native Android Wi-Fi & JioFiber Auto-Detector:
@@ -127,6 +130,51 @@ class JioWifiDetector(
         val wifi = wifiNetwork() ?: return null
         val host = findProxy(wifi, DEFAULT_JIO_HOST, DEFAULT_JIO_PORT) ?: return null
         return if (wifi == wifiNetwork()) "$host:$DEFAULT_JIO_PORT" else null
+    }
+
+    suspend fun findVoiceLine(proxyHost: String): String? {
+        val wifi = wifiNetwork() ?: return null
+        val gateway = connectivityManager.getLinkProperties(wifi)?.routes.orEmpty()
+            .firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }?.gateway
+            ?: return null
+        if (!gateway.isSiteLocalAddress) return null
+        val number = withContext(Dispatchers.IO) {
+            runCatching {
+                // This read-only endpoint exposes the line number. It receives no credentials.
+                if (wifi.getByName(proxyHost) != gateway) return@runCatching null
+                val url = URL("http://${gateway.hostAddress}:8080/request_account")
+                val connection = wifi.openConnection(url) as HttpURLConnection
+                try {
+                    connection.connectTimeout = 1_200
+                    connection.readTimeout = 1_200
+                    connection.instanceFollowRedirects = false
+                    connection.useCaches = false
+                    if (connection.responseCode != 200) return@runCatching null
+
+                    val response = connection.inputStream.bufferedReader().use { reader ->
+                        val json = StringBuilder()
+                        val buffer = CharArray(512)
+                        while (true) {
+                            val count = reader.read(buffer)
+                            if (count == -1) break
+                            if (json.length + count > 8_192) return@runCatching null
+                            json.append(buffer, 0, count)
+                        }
+                        json.toString()
+                    }
+                    val line = JSONObject(response).optString("msisdn").trim()
+                    when {
+                        line.matches(Regex("[+]91[0-9]{10}")) -> line
+                        line.matches(Regex("91[0-9]{10}")) -> "+$line"
+                        line.matches(Regex("0?[0-9]{10}")) -> "+91${line.takeLast(10)}"
+                        else -> null
+                    }
+                } finally {
+                    connection.disconnect()
+                }
+            }.getOrNull()
+        }
+        return if (wifi == wifiNetwork()) number else null
     }
 
     private fun wifiNetwork(): Network? = connectedWifiNetwork(connectivityManager)

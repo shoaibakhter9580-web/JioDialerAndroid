@@ -164,6 +164,7 @@ private fun JioDialerApp(viewModel: DialerViewModel) {
     val contacts by viewModel.contacts.collectAsState()
     val recents by viewModel.recents.collectAsState()
     val sipConfig by viewModel.sipConfig.collectAsState()
+    val suggestedSipUsername by viewModel.suggestedSipUsername.collectAsState()
     val wifiStatus by viewModel.wifiSipStatus.collectAsState()
     val activeTab by viewModel.activeTab.collectAsState()
     val homeFilter by viewModel.homeFilter.collectAsState()
@@ -252,10 +253,12 @@ private fun JioDialerApp(viewModel: DialerViewModel) {
             drawerContent = {
                 SipSettingsDrawer(
                     sipConfig = sipConfig,
+                    suggestedSipUsername = suggestedSipUsername,
                     wifiStatus = wifiStatus,
                     contactCount = contacts.size,
                     onSaveSip = { viewModel.saveAndRegisterSip(it) },
                     onFindAirFiberProxy = viewModel::findAirFiberProxy,
+                    onFindAirFiberVoiceLine = viewModel::findAirFiberVoiceLine,
                     onImportSip = {
                         sipProfileLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
                     },
