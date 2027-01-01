@@ -89,7 +89,7 @@ class CallManager(
     fun answer() {
         val cur = _activeCall.value ?: return
         if (!cur.isRinging) return
-        _activeCall.value = cur.copy(isRinging = false, statusText = "Connecting...")
+        _activeCall.value = cur.copy(isRinging = false, statusText = "Answering…")
         val restoreRinging = {
             val current = _activeCall.value
             if (current?.id == cur.id && !current.isConnected) {

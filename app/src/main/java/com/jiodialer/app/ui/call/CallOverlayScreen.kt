@@ -118,7 +118,7 @@ fun CallOverlayScreen(
         }
 
         // Middle call controls or DTMF pad
-        if (call.isRinging) {
+        if (call.isIncoming && !call.isConnected) {
             Spacer(Modifier.height(1.dp))
         } else if (showDtmf) {
             Column(
