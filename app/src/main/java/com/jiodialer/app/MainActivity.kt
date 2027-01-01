@@ -205,6 +205,10 @@ private fun JioDialerApp(viewModel: DialerViewModel) {
         }
     }
 
+    val sipProfileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(viewModel::importSipProfile)
+    }
+
     // File creator for .vcf export backup
     val exportFileLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/vcard")
@@ -252,6 +256,7 @@ private fun JioDialerApp(viewModel: DialerViewModel) {
                     contactCount = contacts.size,
                     onSaveSip = { viewModel.saveAndRegisterSip(it) },
                     onFindAirFiberProxy = viewModel::findAirFiberProxy,
+                    onImportSip = { sipProfileLauncher.launch(arrayOf("application/json", "text/plain")) },
                     onImportContacts = {
                         importFileLauncher.launch(arrayOf("*/*"))
                     },

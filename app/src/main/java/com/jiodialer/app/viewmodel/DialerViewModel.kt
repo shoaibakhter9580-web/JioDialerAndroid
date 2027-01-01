@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import org.json.JSONObject
 
 class DialerViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -361,6 +362,56 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             }
         } else {
             emitToast("SIP settings saved")
+        }
+    }
+
+    fun importSipProfile(uri: Uri) {
+        viewModelScope.launch {
+            val profile = withContext(Dispatchers.IO) {
+                runCatching {
+                    val resolver = getApplication<Application>().contentResolver
+                    val fields = resolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
+                        val text = StringBuilder()
+                        val buffer = CharArray(1_024)
+                        while (true) {
+                            val count = reader.read(buffer)
+                            if (count == -1) break
+                            require(text.length + count <= 16_384)
+                            text.append(buffer, 0, count)
+                        }
+                        JSONObject(text.toString())
+                    } ?: error("SIP profile is empty")
+                    val server = fields.getString("sipServer").trim().lowercase()
+                    require(server == JioWifiDetector.DEFAULT_JIO_DOMAIN || server == "ue.win.ims.jio.com")
+                    val proxy = fields.getString("outboundProxy").trim().lowercase()
+                    val host = proxy.substringBeforeLast(':', "")
+                    val port = proxy.substringAfterLast(':', "").toIntOrNull()
+                    val ip = host.split('.').map { it.toIntOrNull() ?: -1 }
+                    val localIp = ip.size == 4 && ip.all { it in 0..255 } &&
+                        (ip[0] == 10 || (ip[0] == 192 && ip[1] == 168) || (ip[0] == 172 && ip[1] in 16..31))
+                    require((host == JioWifiDetector.DEFAULT_JIO_HOST || localIp) && port != null && port in 1..65535)
+                    val username = fields.getString("username").trim().substringBefore('@')
+                    require(username.matches(Regex("[+]?[0-9]{10,15}")))
+                    val password = fields.getString("password")
+                    require(password.isNotBlank() && password.length <= 1024 && password.none { it.isISOControl() })
+                    val uuid = fields.optString("uuid").trim()
+                        .removePrefix("<").removeSuffix(">").removePrefix("urn:uuid:")
+                    if (uuid.isNotEmpty()) require(UUID.fromString(uuid).toString().equals(uuid, ignoreCase = true))
+                    SipConfig(
+                        sipServer = JioWifiDetector.DEFAULT_JIO_DOMAIN,
+                        outboundProxy = "$host:$port",
+                        transport = "TLS",
+                        username = username,
+                        password = password,
+                        uuid = uuid
+                    )
+                }.getOrNull()
+            }
+            if (profile == null) {
+                emitToast("Choose a valid Jio AirFiber SIP profile with approved credentials")
+                return@launch
+            }
+            saveAndRegisterSip(profile.copy(callMode = _sipConfig.value.callMode))
         }
     }
 

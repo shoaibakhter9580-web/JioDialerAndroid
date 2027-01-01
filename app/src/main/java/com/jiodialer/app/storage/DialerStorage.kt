@@ -109,11 +109,13 @@ class DialerStorage(context: Context) {
     }
 
     fun loadSipConfig(): SipConfig {
-        val raw = prefs.getString(KEY_SIP_CONFIG, null) ?: return SipConfig()
+        val defaults = SipConfig()
+        val raw = prefs.getString(KEY_SIP_CONFIG, null) ?: return defaults
         return try {
             val o = JSONObject(raw)
+            val server = o.optString("sipServer", defaults.sipServer)
             SipConfig(
-                sipServer = o.optString("sipServer", "ue.win.ims.jio.com"),
+                sipServer = if (server.equals("ue.win.ims.jio.com", ignoreCase = true)) defaults.sipServer else server,
                 outboundProxy = o.optString("outboundProxy", "jiofiber.local:5068").replace("jiofiber.local.html", "jiofiber.local"),
                 transport = o.optString("transport", "TLS"),
                 username = o.optString("username", ""),

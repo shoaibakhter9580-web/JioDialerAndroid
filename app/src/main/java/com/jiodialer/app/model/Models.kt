@@ -56,7 +56,7 @@ data class CallLogItem(
 )
 
 data class SipConfig(
-    val sipServer: String = "ue.win.ims.jio.com",
+    val sipServer: String = "ue.wln.ims.jio.com",
     val outboundProxy: String = "jiofiber.local:5068",
     val transport: String = "TLS",
     val username: String = "",

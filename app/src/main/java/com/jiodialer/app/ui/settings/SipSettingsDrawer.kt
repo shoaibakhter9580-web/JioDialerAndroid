@@ -63,6 +63,7 @@ fun SipSettingsDrawer(
     contactCount: Int,
     onSaveSip: (SipConfig) -> Unit,
     onFindAirFiberProxy: suspend () -> String?,
+    onImportSip: () -> Unit,
     onImportContacts: () -> Unit,
     onExportContacts: () -> Unit,
     onClearRecents: () -> Unit,
@@ -321,6 +322,16 @@ fun SipSettingsDrawer(
                         ) {
                             Text("Save & Connect", fontSize = 13.sp)
                         }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            autoFillStatus = null
+                            onImportSip()
+                        },
+                        enabled = !isAutoFilling,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Import SIP profile", fontSize = 13.sp)
                     }
                 }
             }

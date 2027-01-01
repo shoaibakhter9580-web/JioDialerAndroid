@@ -29,6 +29,7 @@ import org.linphone.core.Core
 import org.linphone.core.CoreListenerStub
 import org.linphone.core.Factory
 import org.linphone.core.Headers
+import org.linphone.core.MediaDirection
 import org.linphone.core.MediaEncryption
 import org.linphone.core.Reason
 import org.linphone.core.RegistrationState
@@ -78,7 +79,6 @@ class SipEngine(
     )
 
     private var incomingSetup: IncomingSetup? = null
-    private var ringPresentation: Runnable? = null
     private var ringTimeout: Runnable? = null
     private var pendingAnswer: Runnable? = null
     val isPreparingIncomingCall: Boolean
@@ -126,7 +126,6 @@ class SipEngine(
                         incomingSetup?.takeIf { it.id == id && !it.acknowledged }?.let {
                             it.acknowledged = true
                             it.lastProgress = SystemClock.elapsedRealtime()
-                            scheduleRinging(it)
                         }
                     }
                 }
@@ -246,7 +245,6 @@ class SipEngine(
                 incomingSetup?.let {
                     it.earlyUpdateReceived = true
                     it.lastProgress = SystemClock.elapsedRealtime()
-                    scheduleRinging(it)
                 }
             }
             if (state == Call.State.OutgoingRinging || state == Call.State.OutgoingEarlyMedia ||
@@ -373,7 +371,7 @@ class SipEngine(
     }
 
     @Suppress("DEPRECATION")
-    private fun outgoingCodecPriority(): List<String> {
+    private fun wifiCodecPriority(): List<String> {
         val wifi = appContext.getSystemService(WifiManager::class.java)
         val rssi = runCatching { wifi?.connectionInfo?.rssi }.getOrNull()
         return when (rssi ?: 0) {
@@ -385,9 +383,7 @@ class SipEngine(
 
     private fun finishCall(label: String) {
         cancelPendingAnswer()
-        ringPresentation?.let { mainHandler.removeCallbacks(it) }
         ringTimeout?.let { mainHandler.removeCallbacks(it) }
-        ringPresentation = null
         ringTimeout = null
         incomingSetup?.let {
             it.call.removeListener(incomingAckListener)
@@ -595,7 +591,7 @@ class SipEngine(
         if (trackedCall != null || outgoingAttempt != null) return false
 
         val enabled = c.audioPayloadTypes.filter { it.enabled() }.map { it.mimeType.uppercase() }.toSet()
-        val priority = if (isJioAccount) outgoingCodecPriority() else preferredCodecs
+        val priority = if (isJioAccount) wifiCodecPriority() else preferredCodecs
         val available = priority.filter { it in enabled }
         if (available.isEmpty()) return false
         updateRtpBinding(c)
@@ -646,36 +642,24 @@ class SipEngine(
         )
         incomingSetup = setup
         call.addListener(incomingAckListener)
+        if (isJioAccount) configureAudioCodecs(core, wifiCodecPriority())
         if (reliable) core.setTag100RelSupportLevel(SupportLevel.Mandatory)
         call.notifyRinging()
-        scheduleRinging(setup)
+        presentIncomingCall(setup)
     }
 
-    private fun scheduleRinging(setup: IncomingSetup) {
-        if (incomingSetup !== setup || setup.presentedAt != null) return
-        ringPresentation?.let { mainHandler.removeCallbacks(it) }
-        val quietUntil = setup.lastProgress + 150L
-        val show = Runnable {
-            if (incomingSetup !== setup || trackedCall != setup.call) return@Runnable
-            if (setup.call.state == Call.State.EarlyUpdatedByRemote || setup.call.state == Call.State.EarlyUpdating) {
-                setup.lastProgress = SystemClock.elapsedRealtime()
-                scheduleRinging(setup)
-                return@Runnable
+    private fun presentIncomingCall(setup: IncomingSetup) {
+        if (incomingSetup !== setup || trackedCall != setup.call) return
+        setup.presentedAt = SystemClock.elapsedRealtime()
+        val timeout = Runnable {
+            if (incomingSetup === setup && isIncomingAnswerable(setup.call)) {
+                setup.call.decline(Reason.NotAnswered)
             }
-            if (!isIncomingAnswerable(setup.call)) return@Runnable
-            setup.presentedAt = SystemClock.elapsedRealtime()
-            val timeout = Runnable {
-                if (incomingSetup === setup && isIncomingAnswerable(setup.call)) {
-                    setup.call.decline(Reason.NotAnswered)
-                }
-            }
-            ringTimeout = timeout
-            mainHandler.postDelayed(timeout, 35_000L)
-            val address = setup.call.remoteAddress
-            onIncomingCall(address.username ?: "", address.displayName ?: "")
         }
-        ringPresentation = show
-        mainHandler.postDelayed(show, (quietUntil - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+        ringTimeout = timeout
+        mainHandler.postDelayed(timeout, 35_000L)
+        val address = setup.call.remoteAddress
+        onIncomingCall(address.username.orEmpty(), address.displayName.orEmpty())
     }
 
     private fun isIncomingAnswerable(call: Call): Boolean =
@@ -746,6 +730,9 @@ class SipEngine(
         params.isVideoEnabled = false
         params.mediaEncryption = MediaEncryption.None
         if (isJioAccount) {
+            // Request two-way voice even if the early dialog used inactive media.
+            params.setAudioEnabled(true)
+            params.setAudioDirection(MediaDirection.SendRecv)
             // Keep the audio offer on plain RTP/AVP, as used by the Jio voice gateway.
             params.setAvpfEnabled(false)
             params.setCapabilityNegotiationsEnabled(false)
