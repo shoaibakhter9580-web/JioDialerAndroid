@@ -363,12 +363,15 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun rescanWifiNow() {
-        val proxyParts = _sipConfig.value.outboundProxy.split(":")
-        val host = proxyParts.getOrNull(0)?.ifBlank { JioWifiDetector.DEFAULT_JIO_HOST }
-            ?: JioWifiDetector.DEFAULT_JIO_HOST
-        val port = proxyParts.getOrNull(1)?.toIntOrNull() ?: JioWifiDetector.DEFAULT_JIO_PORT
+    fun refreshSipOnOpen() {
+        val proxy = _sipConfig.value.outboundProxy
+        val host = proxy.substringBeforeLast(':', proxy).ifBlank { JioWifiDetector.DEFAULT_JIO_HOST }
+        val port = proxy.substringAfterLast(':', "").toIntOrNull() ?: JioWifiDetector.DEFAULT_JIO_PORT
         wifiDetector.scanNow(host, port)
+    }
+
+    fun rescanWifiNow() {
+        refreshSipOnOpen()
         emitToast("Scanning Wi-Fi for JioFiber ONT...")
     }
 

@@ -127,6 +127,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         viewModel.syncFromPhone()
         CallService.start(this)
+        viewModel.refreshSipOnOpen()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -269,7 +270,6 @@ private fun JioDialerApp(viewModel: DialerViewModel) {
                     if (activeTab != DialerTab.KEYPAD) {
                         val dotColor = when {
                             wifiStatus.sipRegState == SipRegState.REGISTERED -> DialerColors.OnlineGreen
-                            wifiStatus.jioFiberDetected -> DialerColors.OnlineGreen
                             wifiStatus.isWifiConnected -> DialerColors.WarnAmber
                             else -> DialerColors.TextMuted
                         }

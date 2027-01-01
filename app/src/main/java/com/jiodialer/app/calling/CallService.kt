@@ -64,7 +64,7 @@ class CallService : Service() {
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jiodialer:sip").apply { acquire() }
 
-        CallCenter.registerSaved()
+        if (boundWifi != null) CallCenter.registerSaved()
         silence = {
             silencedCallId = CallCenter.callManager.activeCall.value?.id
             stopRinging()
@@ -89,6 +89,7 @@ class CallService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            null -> if (boundWifi != null) CallCenter.registerSaved()
             ACTION_DECLINE -> CallCenter.callManager.declineIncoming()
             ACTION_HANG_UP -> {
                 val calls = CallCenter.callManager
@@ -141,7 +142,13 @@ class CallService : Service() {
         selectWifi()
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                if (boundWifi == null) bindWifi(network)
+                if (boundWifi == null) {
+                    bindWifi(network)
+                    if (boundWifi == network) {
+                        CallCenter.sipEngine.onWifiRouteChanged(true)
+                        CallCenter.registerSaved()
+                    }
+                }
             }
 
             override fun onLost(network: Network) {
@@ -149,6 +156,8 @@ class CallService : Service() {
                 boundWifi = null
                 runCatching { connectivity.bindProcessToNetwork(null) }
                 selectWifi()
+                CallCenter.sipEngine.onWifiRouteChanged(boundWifi != null)
+                if (boundWifi != null) CallCenter.registerSaved()
             }
         }
         runCatching {
