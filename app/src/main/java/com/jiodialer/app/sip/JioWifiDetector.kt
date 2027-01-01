@@ -123,6 +123,12 @@ class JioWifiDetector(
         }
     }
 
+    suspend fun findDefaultSipProxy(): String? {
+        val wifi = wifiNetwork() ?: return null
+        val host = findProxy(wifi, DEFAULT_JIO_HOST, DEFAULT_JIO_PORT) ?: return null
+        return if (wifi == wifiNetwork()) "$host:$DEFAULT_JIO_PORT" else null
+    }
+
     @Suppress("DEPRECATION")
     private fun wifiNetwork(): Network? {
         val available = listOfNotNull(connectivityManager.boundNetworkForProcess, connectivityManager.activeNetwork) +
@@ -150,6 +156,6 @@ class JioWifiDetector(
     companion object {
         const val DEFAULT_JIO_HOST = "jiofiber.local"
         const val DEFAULT_JIO_PORT = 5068
-        const val DEFAULT_JIO_DOMAIN = "ue.win.ims.jio.com"
+        const val DEFAULT_JIO_DOMAIN = "ue.wln.ims.jio.com"
     }
 }

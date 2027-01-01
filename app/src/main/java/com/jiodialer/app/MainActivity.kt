@@ -251,7 +251,7 @@ private fun JioDialerApp(viewModel: DialerViewModel) {
                     wifiStatus = wifiStatus,
                     contactCount = contacts.size,
                     onSaveSip = { viewModel.saveAndRegisterSip(it) },
-                    onRescanWifi = { viewModel.rescanWifiNow() },
+                    onFindAirFiberProxy = viewModel::findAirFiberProxy,
                     onImportContacts = {
                         importFileLauncher.launch(arrayOf("*/*"))
                     },

@@ -20,7 +20,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -32,7 +31,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,7 +42,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -55,8 +52,7 @@ import com.jiodialer.app.model.CallRouteMode
 import com.jiodialer.app.model.SipConfig
 import com.jiodialer.app.model.SipRegState
 import com.jiodialer.app.model.WifiSipStatus
-import com.jiodialer.app.sip.JioAutoProvisioner
-import com.jiodialer.app.sip.ProvisionResult
+import com.jiodialer.app.sip.JioWifiDetector
 import com.jiodialer.app.ui.theme.DialerColors
 import kotlinx.coroutines.launch
 
@@ -66,13 +62,12 @@ fun SipSettingsDrawer(
     wifiStatus: WifiSipStatus,
     contactCount: Int,
     onSaveSip: (SipConfig) -> Unit,
-    onRescanWifi: () -> Unit,
+    onFindAirFiberProxy: suspend () -> String?,
     onImportContacts: () -> Unit,
     onExportContacts: () -> Unit,
     onClearRecents: () -> Unit,
     onClose: () -> Unit
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var sipServer by remember { mutableStateOf(sipConfig.sipServer) }
@@ -84,103 +79,24 @@ fun SipSettingsDrawer(
 
     var isAutoFilling by remember { mutableStateOf(false) }
     var autoFillStatus by remember { mutableStateOf<String?>(null) }
-    var otpPrompt by remember { mutableStateOf<ProvisionResult.OtpRequired?>(null) }
-    var otpInput by remember { mutableStateOf("") }
 
-    LaunchedEffect(sipConfig) {
+    LaunchedEffect(sipConfig.sipServer, sipConfig.outboundProxy, sipConfig.transport) {
         sipServer = sipConfig.sipServer
         outboundProxy = sipConfig.outboundProxy
         transport = sipConfig.transport
+    }
+    LaunchedEffect(sipConfig.username, sipConfig.password) {
         username = sipConfig.username
         password = sipConfig.password
+    }
+    LaunchedEffect(sipConfig.callMode) {
         callMode = sipConfig.callMode
     }
 
     val statusDotColor = when {
         wifiStatus.sipRegState == SipRegState.REGISTERED -> DialerColors.OnlineGreen
-        wifiStatus.jioFiberDetected -> DialerColors.OnlineGreen
         wifiStatus.isWifiConnected -> DialerColors.WarnAmber
         else -> DialerColors.TextMuted
-    }
-
-    // OTP Popup when AirFiber / JioFiber router asks to whitelist this phone
-    otpPrompt?.let { pending ->
-        AlertDialog(
-            onDismissRequest = { if (!isAutoFilling) otpPrompt = null },
-            title = { Text("JioFiber / AirFiber OTP") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Enter the SMS OTP sent to ${pending.maskedPhone} to auto-fill SIP from ${pending.gatewayIp}:",
-                        fontSize = 13.sp
-                    )
-                    OutlinedTextField(
-                        value = otpInput,
-                        onValueChange = { otpInput = it },
-                        label = { Text("Enter OTP") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = !isAutoFilling && otpInput.isNotBlank(),
-                    onClick = {
-                        isAutoFilling = true
-                        autoFillStatus = "Verifying OTP with router..."
-                        scope.launch {
-                            val result = JioAutoProvisioner.submitOtp(
-                                gatewayIp = pending.gatewayIp,
-                                otp = otpInput,
-                                sessionCookie = pending.sessionCookie
-                            )
-                            isAutoFilling = false
-                            when (result) {
-                                is ProvisionResult.Success -> {
-                                    otpPrompt = null
-                                    otpInput = ""
-                                    sipServer = result.sip.sipServer
-                                    outboundProxy = result.sip.outboundProxy
-                                    transport = "TLS"
-                                    username = result.sip.username
-                                    password = result.sip.password
-                                    autoFillStatus = "Auto-filled from ${result.sip.gatewayIp}"
-                                    onSaveSip(
-                                        sipConfig.copy(
-                                            sipServer = result.sip.sipServer,
-                                            outboundProxy = result.sip.outboundProxy,
-                                            transport = "TLS",
-                                            username = result.sip.username,
-                                            password = result.sip.password,
-                                            uuid = result.sip.uuid,
-                                            callMode = callMode,
-                                            autoFilled = true
-                                        )
-                                    )
-                                }
-                                is ProvisionResult.Error -> {
-                                    autoFillStatus = result.message
-                                }
-                                is ProvisionResult.OtpRequired -> {
-                                    autoFillStatus = "Router requested a new OTP."
-                                }
-                            }
-                        }
-                    }
-                ) {
-                    Text(if (isAutoFilling) "Verifying..." else "Verify & Fill")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    enabled = !isAutoFilling,
-                    onClick = { otpPrompt = null }
-                ) {
-                    Text("Cancel")
-                }
-            }
-        )
     }
 
     ModalDrawerSheet(
@@ -357,40 +273,26 @@ fun SipSettingsDrawer(
                         OutlinedButton(
                             enabled = !isAutoFilling,
                             onClick = {
-                                isAutoFilling = true
-                                autoFillStatus = "Scanning for AirFiber / JioFiber router..."
-                                onRescanWifi()
-                                scope.launch {
-                                    val result = JioAutoProvisioner.autoDetectAndFetch(context)
-                                    isAutoFilling = false
-                                    when (result) {
-                                        is ProvisionResult.Success -> {
-                                            sipServer = result.sip.sipServer
-                                            outboundProxy = result.sip.outboundProxy
+                                if (sipConfig.username.isNotBlank() && sipConfig.password.isNotBlank()) {
+                                    autoFillStatus = null
+                                    onSaveSip(sipConfig.copy(callMode = callMode))
+                                } else {
+                                    isAutoFilling = true
+                                    autoFillStatus = "Checking Wi-Fi for the SIP proxy…"
+                                    scope.launch {
+                                        try {
+                                            val proxy = onFindAirFiberProxy()
+                                            sipServer = JioWifiDetector.DEFAULT_JIO_DOMAIN
                                             transport = "TLS"
-                                            username = result.sip.username
-                                            password = result.sip.password
-                                            autoFillStatus = "Auto-filled from ${result.sip.gatewayIp}"
-                                            onSaveSip(
-                                                sipConfig.copy(
-                                                    sipServer = result.sip.sipServer,
-                                                    outboundProxy = result.sip.outboundProxy,
-                                                    transport = "TLS",
-                                                    username = result.sip.username,
-                                                    password = result.sip.password,
-                                                    uuid = result.sip.uuid,
-                                                    callMode = callMode,
-                                                    autoFilled = true
-                                                )
-                                            )
-                                        }
-                                        is ProvisionResult.OtpRequired -> {
-                                            autoFillStatus = "OTP sent to ${result.maskedPhone}"
-                                            otpInput = ""
-                                            otpPrompt = result
-                                        }
-                                        is ProvisionResult.Error -> {
-                                            autoFillStatus = result.message
+                                            if (proxy != null) outboundProxy = proxy
+                                            autoFillStatus = when {
+                                                proxy == null -> "Server and TLS filled. SIP proxy on port 5068 could not be reached on this Wi-Fi."
+                                                username.isBlank() || password.isBlank() ->
+                                                    "SIP network settings filled. Enter your Jio-approved SIP username and password."
+                                                else -> "SIP network settings filled. Tap Save & Connect."
+                                            }
+                                        } finally {
+                                            isAutoFilling = false
                                         }
                                     }
                                 }
@@ -400,7 +302,9 @@ fun SipSettingsDrawer(
                             Text(if (isAutoFilling) "Scanning..." else "Auto-Fill", fontSize = 13.sp)
                         }
                         Button(
+                            enabled = !isAutoFilling,
                             onClick = {
+                                autoFillStatus = null
                                 onSaveSip(
                                     sipConfig.copy(
                                         sipServer = sipServer.trim(),

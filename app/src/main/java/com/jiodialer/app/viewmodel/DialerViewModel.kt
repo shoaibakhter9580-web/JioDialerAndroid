@@ -110,11 +110,12 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             current.outboundProxy != defaults.outboundProxy
         val updated = current.copy(
             sipServer = if (current.sipServer == defaults.sipServer || current.sipServer.isBlank()) {
-                "ue.wln.ims.jio.com"
+                JioWifiDetector.DEFAULT_JIO_DOMAIN
             } else {
                 current.sipServer
             },
             outboundProxy = if (keepProxy) current.outboundProxy else "$host:$port",
+            transport = if (keepProxy) current.transport else "TLS",
             autoFilled = !keepProxy
         )
         if (updated != current) {
@@ -370,10 +371,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         wifiDetector.scanNow(host, port)
     }
 
-    fun rescanWifiNow() {
-        refreshSipOnOpen()
-        emitToast("Scanning Wi-Fi for JioFiber ONT...")
-    }
+    suspend fun findAirFiberProxy(): String? = wifiDetector.findDefaultSipProxy()
 
     private fun emitToast(msg: String) {
         _toastMessage.tryEmit(msg)
